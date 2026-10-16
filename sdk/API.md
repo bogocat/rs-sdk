@@ -504,6 +504,16 @@ interface PrayerState {
 }
 ```
 
+### QuestState
+
+```typescript
+interface QuestState {
+  /** The quest's name as the quest journal tab lists it, e.g. "Cook's Assistant". */
+  name: string;
+  status: QuestStatus;
+}
+```
+
 ### PrayerResult
 
 ```typescript
@@ -578,6 +588,10 @@ interface BotWorldState {
   specialEnergy?: number;
   /** The special attack is switched on for the next hit. Absent when the connected client predates it. */
   specialActive?: boolean;
+  /** Every quest in the quest journal tab, in tab order, with its progress colour. Absent when the connected client predates quest telemetry. */
+  quests?: QuestState[];
+  /** Quest points (varp 101). Absent when the connected client predates quest telemetry. */
+  questPoints?: number;
   /** Absent when the connected client predates the signal. */
   opFeedback?: OpFeedbackState;
 }
