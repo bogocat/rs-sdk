@@ -66,6 +66,12 @@ survival) is described in the project memory; this file is the human-readable ch
       Verify: `curl localhost:8888/api/version` and `curl 'localhost:8898/outdated-client?username=x'`.
 
 ### Database
+- [ ] **Checkpoint hot path** — `Player.save()` writes permanent nonzero varps in
+      one pass and backfills their count without changing save bytes. `MarketStore.checkpoint()`
+      compares save blobs inside SQLite to skip identical updates; keep the comparison
+      transactional (no JS cache) and retain whole-world recovery boundaries and FULL sync.
+      Verify: `bun test test/market.test.ts test/reconnect.test.ts`; benchmark:
+      `bun tools/bench/checkpoints.ts`; recovery: `bun test/market-recovery.ts`.
 - [ ] **Bun sqlite dialect** — `src/db/dialect/BunSqliteDialect*.ts` (3 files) + runtime chooser
       in `src/db/query.ts` (`typeof Bun !== 'undefined'` → bun:sqlite, else upstream's
       `node:sqlite`). Upstream is node-primary; **Bun does not implement `node:sqlite`** —
@@ -93,8 +99,8 @@ survival) is described in the project memory; this file is the human-readable ch
       can't detach the replacement. On conflict keep ours.
 - [ ] **`src/web/`** modular split: `websocket.ts` (`/gateway` WS proxy → gateway on :7780,
       `isAgentProxy`), `pages/api.ts` (`/api/exportCollision` — must read the in-engine TS
-      routefinder, NOT the removed WASM; discovers mapsquares from maps **zip ∪ dir**;
-      `/api/screenshot`), `pages/client.ts` (serves `view/bot.ejs` at `/` and `/bot`),
+      routefinder, NOT the removed WASM; discovers mapsquares from maps **zip ∪ dir**; door
+      scan in `pages/collision-doors.ts` keeps diagonal (shape 9) doors; `/api/screenshot`), `pages/client.ts` (serves `view/bot.ejs` at `/` and `/bot`),
       `pages/hiscores.ts` + `src/web/hiscoresServer.ts` + `src/hiscores.ts` (custom hiscores;
       **profile query param XSS-sanitized**), `pages/screenshots.ts`, `pages/static.ts`.
 - [ ] **World feed** (`src/web/worldfeed.ts`, rs-sdk-only): read-only `/worldfeed` WebSocket
@@ -207,10 +213,12 @@ sit in a **reserved range above any upstream revision** (never renumber) or at t
 (renumber on every revision bump). The packers write gaps as empty entries.
 
 Reserved (fixed since 289; upstream `377-wip` tops out at interface 18785 / varp 724):
-- [ ] **Interfaces 40000+** — GE `grand_exchange` root **40000** … `grand_exchange_side:inv` **40495**
-      (`interface.pack` + same ids appended to `interface.order`). Free: the interface format lists
+- [ ] **Interfaces 40000+** — GE `grand_exchange` root **40000** … `grand_exchange_side:inv` **40495**,
+      plus offer slots 6–11 (`grand_exchange:slot6` … `slot11_sell`) at **40496–40753**, listed in
+      `interface.order` before `grand_exchange_side` so each root stays contiguous
+      (`interface.pack` + same ids in `interface.order`). Free: the interface format lists
       component ids explicitly, so the gap costs no bytes. Ids must stay below 65535 (the format's
-      root marker). Add new custom interfaces after 40495.
+      root marker). Add new custom interfaces after 40753.
 - [ ] **Varps 1000+** — `pvp_death_mark` **1000**. Saves store varps by id, so a fixed id means no
       more save migrations. Cost: per-player `vars`/`varsString` arrays are sized to the max id.
       `PlayerLoading.load` still moves a value found at **358** (its 274 id) to `pvp_death_mark`;
@@ -267,6 +275,10 @@ Upgrade hazards:
       enums, but **layout changes don't**: diff upstream's `Client.ts` read paths every upgrade.
       289 changed `UPDATE_INV_FULL` size `g1`→`g2` and `UPDATE_INV_PARTIAL` slot `g1`→`gsmart`
       (ported). A mismatch desyncs the stream silently or kicks the bot.
+      Behavior ports too: upstream 1e8d2b8 made `PlayerUpdate.SAY` add to the chat log only
+      for the local player or a `~`-prefixed line (stripped); mirrored in
+      `lite/protocol/entities.ts`. Its new zone packet `SOUND_AREA` (91) is NOT decoded by
+      lite — our engine never sends it; port it if the engine ever does.
 - [ ] **`src/io/ClientStream.ts` `isClosed` getter** — 3 added lines exposing
       `dummy || remoteClosed`. The browser client learns a socket is dead by reading from
       it and taking the throw; the lite session loop only reads when `available > 0`,
@@ -299,7 +311,11 @@ Upgrade hazards:
       the engine `WorldConfig` default). `lite/runner.ts` honors a `GATEWAY_URL` override
       (bot.env or process env) because SERVER doubles as game origin + gateway address and
       that breaks for `localhost:8888`.
-      Verify: `grep -n "MAX_CHARS = 512" src/wordfilter/WordPack.ts && grep -n "?? 400" src/lite/LiteClient.ts`
+      Upstream 1e8d2b8 (2026-10-22) added `WordPack.sanitize()` (pack→unpack round-trip of typed
+      chat) with a 100-byte scratch `temp` Packet; ours is **256 bytes** so it holds a full
+      240-byte budget (+carry) — at 100 a long message would silently truncate. Keep our
+      `pos < this.MAX_CHARS` guard in `unpack()` (upstream dropped its `pos < 100`).
+      Verify: `grep -n "MAX_CHARS = 512" src/wordfilter/WordPack.ts && grep -n "?? 400" src/lite/LiteClient.ts && grep -n "Uint8Array(256)" src/wordfilter/WordPack.ts`
 
 ### Bot bridge (wholly added — `src/bot/`, 8 files + `src/client/BotClient.ts`, `src/viewer/ItemViewer.ts`)
 - [ ] `StateCollector.ts`, `BotOverlay.ts`, `ActionExecutor.ts`, `GatewayConnection.ts`,
@@ -307,6 +323,9 @@ Upgrade hazards:
       Note: **gateway state messages come from `BotOverlay.sendState()`** (includes
       `allComponents`/`componentId`), not `StateCollector.collectDialogState` (basic fallback).
       `GatewayConnection` reads `?bot=`/`?password=` **at page load** for gateway registration.
+      `Client.var` is an `Int32Array(2000)` since upstream 1e8d2b8 (lite keeps `number[]`), so
+      bot helpers take `ArrayLike<number>` (`SpecialAttack.ts`) and unset varps read 0, not
+      undefined. Never `JSON.stringify` it raw (serializes as an object).
 
 - [ ] **`src/dash3d/LoopCycle.ts`** (rs-sdk-only) — the frame counter split out of Client;
       `Client.loopCycle` is now a static getter/setter over it and
@@ -380,6 +399,13 @@ Upgrade hazards:
       capacity before transferring money. Report and initial fix by kadeski ([PR #73](https://github.com/MaxBittker/rs-sdk/pull/73)).
       Reported upstream to LostCity; drop this patch once their 289 branch carries a fix.
       Verify: from the repo root, `bun test server/engine/test/miscellania-coffers.test.ts` (requires built engine content).
+- [ ] **Quest-item alch cap** — `cost=1` (so high/low alch pays 1gp) on the 134 quest objs an NPC
+      re-gives for free (talisman, Wolfbane, HftD god books, cat medal, ghostspeak, …) across
+      `quests/*/configs/*.obj`: 57 existing `cost=` lines lowered, 77 added (`liquid_honey` stays
+      `cost=0`, which already alchs for 1). Shop/sell values for these drop too. Changes client
+      obj.dat, so the pack build needs `BUILD_VERIFY=false` (already set for the GE). A vendor sync
+      that re-takes an upstream `.obj` block silently restores its cost.
+      Verify: `bun test server/engine/test/alch-value.test.ts` (requires built engine content).
 - [x] **README art** — moved out of the vendored tree to `docs/media/` (promo.gif, discord.svg,
       hiscores.svg, task_length.svg); nothing in `content/title/` is locally modified anymore.
 - [ ] Smithing arrowheads + telegrab + nails fixes live in content history; they're additive

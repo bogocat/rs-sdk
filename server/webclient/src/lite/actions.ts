@@ -129,7 +129,7 @@ function opNpc(c: LiteClient, npcIndex: number, optionIndex: number): ClientActi
     return { success: true, routed };
 }
 
-export function interactPlayer(c: LiteClient, playerIndex: number, optionIndex: number): ClientActionResult {
+export function interactPlayer(c: LiteClient, playerIndex: number, optionIndex: number, approach = true): ClientActionResult {
     if (!c.isInGame() || !c.localPlayer) {
         return { success: false, reason: 'not_in_game' };
     }
@@ -147,7 +147,8 @@ export function interactPlayer(c: LiteClient, playerIndex: number, optionIndex: 
 
     // Attempt the route, but always dispatch (see opNpc): applayer ops trigger
     // at range and the server owns the reach check.
-    const routed = tryMoveTo(c, p.routeX[0], p.routeZ[0], 1, 1, 0, 0, 0);
+    // Already-in-range attacks can dispatch without replacing the movement queue.
+    const routed = approach ? tryMoveTo(c, p.routeX[0], p.routeZ[0], 1, 1, 0, 0, 0) : false;
 
     c.writeOpcode([ClientProt.OPPLAYER1, ClientProt.OPPLAYER2, ClientProt.OPPLAYER3, ClientProt.OPPLAYER4, ClientProt.OPPLAYER5][optionIndex - 1]);
     c.out.p2(playerIndex);
@@ -357,6 +358,30 @@ export function spellOnPlayer(c: LiteClient, playerIndex: number, spellComponent
     c.out.p2(playerIndex);
     c.out.p2(spellComponent);
     return { success: true };
+}
+
+export function spellOnLoc(c: LiteClient, worldX: number, worldZ: number, locId: number, spellComponent: number): ClientActionResult {
+    if (!c.isInGame() || !c.localPlayer) {
+        return { success: false, reason: 'not_in_game' };
+    }
+    // LocType.list() has no bounds check: an unknown id never returns.
+    if (!Number.isInteger(locId) || locId < 0 || locId >= LocType.numDefinitions) {
+        return { success: false, reason: 'invalid_target' };
+    }
+    const dest = c.toSceneTile(worldX, worldZ);
+    if (!dest) {
+        return { success: false, reason: 'out_of_scene' };
+    }
+    // Attempt the route, but always dispatch (see interactLoc).
+    const routed = c.routeToLoc(dest.x, dest.z, locId);
+
+    // OpLocTDecoder reads: x, z, loc, spellCom.
+    c.writeOpcode(ClientProt.OPLOCT);
+    c.out.p2(worldX);
+    c.out.p2(worldZ);
+    c.out.p2(locId);
+    c.out.p2(spellComponent);
+    return { success: true, routed };
 }
 
 export function spellOnItem(c: LiteClient, slot: number, spellComponent: number, interfaceId: number = INVENTORY_INTERFACE_ID): boolean {

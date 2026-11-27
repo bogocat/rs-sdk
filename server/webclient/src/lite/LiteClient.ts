@@ -12,6 +12,8 @@
 // draw a click marker - see ActionExecutor.test.ts, which stubs them the same way).
 
 import IfType from '#/config/IfType.js';
+import { setSpecialAttack } from '#/bot/SpecialAttack.js';
+import type { ActionResult } from '#/bot/ActionExecutor.js';
 import LocType from '#/config/LocType.js';
 import NpcType from '#/config/NpcType.js';
 import ObjType from '#/config/ObjType.js';
@@ -742,8 +744,8 @@ export class LiteClient {
         }
         return undefined;
     }
-    interactPlayer(playerIndex: number, optionIndex: number): ClientActionResult {
-        return A.interactPlayer(this, playerIndex, optionIndex);
+    interactPlayer(playerIndex: number, optionIndex: number, approach = true): ClientActionResult {
+        return A.interactPlayer(this, playerIndex, optionIndex, approach);
     }
     pickupGroundItem(worldX: number, worldZ: number, itemId: number): ClientActionResult {
         return A.pickupGroundItem(this, worldX, worldZ, itemId);
@@ -777,6 +779,9 @@ export class LiteClient {
     }
     spellOnItem(slot: number, spellComponent: number, interfaceId?: number): boolean {
         return A.spellOnItem(this, slot, spellComponent, interfaceId);
+    }
+    spellOnLoc(worldX: number, worldZ: number, locId: number, spellComponent: number): ClientActionResult {
+        return A.spellOnLoc(this, worldX, worldZ, locId, spellComponent);
     }
     spellOnGroundItem(worldX: number, worldZ: number, itemId: number, spellComponent: number): ClientActionResult {
         // OPOBJT: same shape as the ground-item ops but with a spell component.
@@ -869,6 +874,10 @@ export class LiteClient {
     }
     setCombatStyle(style: number): boolean {
         return A.setCombatStyle(this, style);
+    }
+    /** Turn the special attack on or off; only clicks the bar when that changes something. */
+    setSpecialAttack(on: boolean): ActionResult {
+        return setSpecialAttack(this.var, this.sideIcon[0], componentId => this.clickComponent(componentId), on);
     }
     getCombatStyle(): number {
         return A.getCombatStyle(this);

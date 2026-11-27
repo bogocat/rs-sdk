@@ -89,7 +89,7 @@ export class ActionExecutor {
 
                 case 'interactPlayer': {
                     const result = this.wrapClientAction(
-                        this.client.interactPlayer(action.playerIndex, action.optionIndex),
+                        this.client.interactPlayer(action.playerIndex, action.optionIndex, action.approach !== false),
                         `Interacting with player #${action.playerIndex}`,
                         'Failed to interact with player'
                     );
@@ -245,6 +245,9 @@ export class ActionExecutor {
                         'Failed to set combat style'
                     );
 
+                case 'setSpecialAttack':
+                    return this.client.setSpecialAttack(action.on);
+
                 case 'spellOnNpc': {
                     const result = this.wrapClientAction(
                         this.client.spellOnNpc(action.npcIndex, action.spellComponent),
@@ -278,6 +281,16 @@ export class ActionExecutor {
                         `Casting spell on ground item ${action.itemId} at (${action.x}, ${action.z})`,
                         'Failed to cast spell on ground item'
                     );
+
+                case 'spellOnLoc': {
+                    const result = this.wrapClientAction(
+                        this.client.spellOnLoc(action.x, action.z, action.locId, action.spellComponent),
+                        `Casting spell on loc ${action.locId} at (${action.x}, ${action.z})`,
+                        'Failed to cast spell on location'
+                    );
+                    if (result.success) this.showTileClickVisual(action.x, action.z);
+                    return result;
+                }
 
                 case 'setTab':
                     return this.wrapBool(
@@ -528,11 +541,13 @@ export function formatAction(action: BotAction): string {
         case 'interactGroundItem': return `Interact ground item ${action.itemId} at (${action.x}, ${action.z})`;
         case 'clickDialogOption': return `Dialog option ${action.optionIndex}`;
         case 'clickComponent': return `Click component ${action.componentId}`;
+        case 'setSpecialAttack': return `Special attack ${action.on ? 'on' : 'off'}`;
         case 'clickComponentWithOption': return `Click component ${action.componentId} option ${action.optionIndex}`;
         case 'useItemOnItem': return `Use slot ${action.sourceSlot} on ${action.targetSlot}`;
         case 'useItemOnNpc': return `Use slot ${action.itemSlot} on NPC #${action.npcIndex}`;
         case 'spellOnNpc': return `Cast ${action.spellComponent} on NPC #${action.npcIndex}`;
         case 'spellOnPlayer': return `Cast ${action.spellComponent} on player #${action.playerIndex}`;
+        case 'spellOnLoc': return `Cast ${action.spellComponent} on loc ${action.locId} at (${action.x}, ${action.z})`;
         case 'shopBuy': return `Buy slot ${action.slot} x${action.amount}`;
         case 'shopSell': return `Sell slot ${action.slot} x${action.amount}`;
         case 'wait': return `Wait ${action.ticks || 1} ticks`;

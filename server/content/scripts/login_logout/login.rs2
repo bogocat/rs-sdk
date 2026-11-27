@@ -56,6 +56,8 @@ queue(macro_event_login, 0, 0);
 ~set_pvp_death_mark_login;
 // so antifire persists after logging back in
 ~set_antifire_login;
+// so a mage arena charge keeps fading after logging back in
+~charge_login;
 // if player is in a duel, they are removed from the duel
 ~duel_arena_login;
 // if player is in a gnomeball game, they login outside of the arena
@@ -91,6 +93,25 @@ if (%tutorial < ^tutorial_complete & ~in_tutorial_island(coord) = true) {
 queue(follower_login, 0, 0);
 if (map_live = true) {
     last_login_info;
+}
+
+// Run by the engine (Player.onTakeover) when a new login takes over a player
+// already in the world: the fresh client has none of the interface state the
+// [login,_] above set up, but [login,_] itself must not run again (timer
+// rebases, minigame teleports, queues). The engine resends varps, invs, tabs,
+// stats, overlay, player ops and minimap; this covers what only scripts know.
+// It must not change game state, and runs without protected access. Not
+// ~initalltabs: that hands out every tab, e.g. to a player on tutorial island.
+[proc,login_client_sync](boolean $combat_tab)
+cam_reset;
+// also sets the combat tab, so only when the player has one
+if ($combat_tab = true) {
+    ~update_weapon_category(inv_getobj(worn, ^wearpos_rhand));
+}
+~update_questlist;
+~update_bonuses;
+if (%currentsong ! null) {
+    midi_song(%currentsong);
 }
 
 [proc,initalltabs]

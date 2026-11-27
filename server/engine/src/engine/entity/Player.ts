@@ -58,6 +58,9 @@ import TutOpen from '#/network/game/server/model/TutOpen.js';
 import UnsetMapFlag from '#/network/game/server/model/UnsetMapFlag.js';
 import UpdateInvStopTransmit from '#/network/game/server/model/UpdateInvStopTransmit.js';
 import UpdatePid from '#/network/game/server/model/UpdatePid.js';
+import SetPlayerOp from '#/network/game/server/model/SetPlayerOp.js';
+import MinimapToggle from '#/network/game/server/model/MinimapToggle.js';
+import SetMultiway from '#/network/game/server/model/SetMultiway.js';
 import UpdateRebootTimer from '#/network/game/server/model/UpdateRebootTimer.js';
 import UpdateRunEnergy from '#/network/game/server/model/UpdateRunEnergy.js';
 import UpdateStat from '#/network/game/server/model/UpdateStat.js';
@@ -211,9 +214,10 @@ export default class Player extends PathingEntity {
         sav.p2(PlayerLoading.SAV_MAGIC); // magic
         sav.p2(PlayerLoading.SAV_VERSION); // version
 
-        sav.p2(this.x);
-        sav.p2(this.z);
-        sav.p1(this.level);
+        const safe = this.delayed && this.safeX !== -1;
+        sav.p2(safe ? this.safeX : this.x);
+        sav.p2(safe ? this.safeZ : this.z);
+        sav.p1(safe ? this.safeLevel : this.level);
         for (let i = 0; i < 7; i++) {
             sav.p1(this.body[i]);
         }
@@ -230,20 +234,19 @@ export default class Player extends PathingEntity {
         }
 
         let saved = 0;
+        const varpCountPos = sav.pos;
+        sav.p2(0); // backfill the count after writing the nonzero permanent vars
         for (let id = 0; id < this.vars.length; id++) {
-            const varp = VarPlayerType.get(id);
-            if (varp.scope === VarPlayerType.SCOPE_PERM && this.vars[id] !== 0) {
+            if (this.vars[id] !== 0 && VarPlayerType.get(id).scope === VarPlayerType.SCOPE_PERM) {
+                sav.p2(id);
+                sav.pVarInt(this.vars[id]);
                 saved++;
             }
         }
+        const varpEndPos = sav.pos;
+        sav.pos = varpCountPos;
         sav.p2(saved);
-        for (let id = 0; id < this.vars.length; id++) {
-            const varp = VarPlayerType.get(id);
-            if (varp.scope === VarPlayerType.SCOPE_PERM && this.vars[id] !== 0) {
-                sav.p2(id);
-                sav.pVarInt(this.vars[id]);
-            }
-        }
+        sav.pos = varpEndPos;
 
         let invCount = 0;
         const invStartPos = sav.pos;
@@ -307,8 +310,16 @@ export default class Player extends PathingEntity {
             sav.p4(this.levelPlaytime[i]);
         }
 
+        // v10: keep raw tick counters above for compatibility/auditing, and
+        // persist independent durations so future tick-rate changes are safe.
+        sav.p8(BigInt(this.playtimeMs));
+        for (let i = 0; i < 21; i++) sav.p8(BigInt(this.levelPlaytimeMs[i]));
+
         sav.p4(Packet.getcrc(sav.data, 0, sav.pos));
-        const bytes = sav.data.subarray(0, sav.pos);
+        // Snapshots outlive this call (SQLite, worker messages, pending logouts).
+        // Give them owned bytes so the 30 KiB serialization packet can be reused.
+        const bytes = sav.data.slice(0, sav.pos);
+        sav.release();
         if (checkpoint && playerSaveStore()) World.checkpointPlayers(this, bytes);
         return bytes;
     }
@@ -334,9 +345,11 @@ export default class Player extends PathingEntity {
     lastRunEnergy: number = -1;
     runweight: number = 0;
     playtime: number = 0;
+    playtimeMs: number = 0;
     // rs-sdk: playtime tick each base level was reached at, so hiscores rank by when the level
     // happened rather than when the player next logged out. 0 = reached before this was tracked.
     levelPlaytime: Int32Array = new Int32Array(21);
+    levelPlaytimeMs: Float64Array = new Float64Array(21);
     stats: Int32Array = new Int32Array(21);
     levels: Uint8Array = new Uint8Array(21);
     vars: Int32Array;
@@ -380,6 +393,12 @@ export default class Player extends PathingEntity {
     allowDesign: boolean = false;
     afkEventReady: boolean = false;
     moveClickRequest: boolean = false;
+    // Last tile the player stood on outside a delayed script. Saves taken mid-delay
+    // (autosave, another player's checkpoint, shutdown) use this so a player is never
+    // persisted inside an agility obstacle or other transient position.
+    safeX: number = -1;
+    safeZ: number = -1;
+    safeLevel: number = -1;
 
     requestLogout: boolean = false;
     requestIdleLogout: boolean = false;
@@ -411,6 +430,9 @@ export default class Player extends PathingEntity {
     modalTutorial = -1;
     overlay = -1;
     lastOverlay = -1;
+    // client state only the engine knows; replayed when a fresh client takes over
+    playerOps: ({ value: string; primary: number } | undefined)[] = [];
+    minimapState = 0;
     refreshModal = false;
     refreshModalClose = false;
     requestModalClose = false;
@@ -628,6 +650,42 @@ export default class Player extends PathingEntity {
         this.moveSpeed = MoveSpeed.INSTANT;
         this.tele = true;
         this.jump = true;
+    }
+
+    // A fresh client (a new login, not a reconnect) attached to a player that is
+    // already in the world. Unlike a reconnecting client it has no state at all,
+    // but [login,_] must not run again: it rebases timers, teleports out of
+    // minigames and queues scripts. So send what onLogin() sends, then the
+    // reconnect resync, then the client-only remainder of [login,_].
+    onTakeover() {
+        this.write(new ChatFilterSettings(this.publicChat, this.privateChat, this.tradeDuel));
+        if (Environment.friend.enabled) {
+            this.write(new FriendlistLoaded(1));
+        } else {
+            this.write(new FriendlistLoaded(2));
+            this.write(new UpdateIgnoreList([]));
+        }
+        this.write(new UpdatePid(this.slot, this.members));
+
+        this.onReconnect();
+
+        for (let op = 0; op < this.playerOps.length; op++) {
+            const entry = this.playerOps[op];
+            if (entry) {
+                this.write(new SetPlayerOp(op, entry.value, entry.primary));
+            }
+        }
+        this.write(new MinimapToggle(this.minimapState));
+        if (World.gameMap.isMulti(CoordGrid.packCoord(this.level, (this.x >> 3) << 3, (this.z >> 3) << 3))) {
+            this.write(new SetMultiway(true));
+        }
+        this.lastOverlay = -1; // encodeOut() resends it if one is open
+
+        const sync = ScriptProvider.getByName('[proc,login_client_sync]');
+        if (sync) {
+            // arg: whether the player has a combat options tab (tab 0)
+            ScriptRunner.execute(ScriptRunner.init(sync, this, null, [this.tabs[0] !== -1 ? 1 : 0]));
+        }
     }
 
     triggerMapzone(x: number, z: number) {
@@ -1221,6 +1279,14 @@ export default class Player extends PathingEntity {
 
         const opTrigger = this.getOpTrigger();
         const apTrigger = this.getApTrigger();
+
+        if (
+            (this.targetOp === ServerTriggerType.APPLAYERU || this.targetOp === ServerTriggerType.APNPCU || this.targetOp === ServerTriggerType.APLOCU || this.targetOp === ServerTriggerType.APOBJU) &&
+            !this.getInventory(InvType.INV)?.hasAt(this.lastUseSlot, this.lastUseItem)
+        ) {
+            this.clearInteraction();
+            return false;
+        }
 
         // Run the opTrigger if it exists and Player is within range
         // allowOpScenery controls if Locs and Objs can be op'd
@@ -1875,6 +1941,11 @@ export default class Player extends PathingEntity {
         }
     }
 
+    advancePlaytime(tickMs: number): void {
+        this.playtime++;
+        this.playtimeMs += tickMs;
+    }
+
     addXp(stat: number, xp: number, allowMulti: boolean = true) {
         // require xp is >= 0. there is no reason for a requested addXp to be negative.
         if (xp < 0) {
@@ -1903,6 +1974,7 @@ export default class Player extends PathingEntity {
 
         if (this.baseLevels[stat] > before) {
             this.levelPlaytime[stat] = this.playtime;
+            this.levelPlaytimeMs[stat] = this.playtimeMs;
 
             if (this.levels[stat] < before) {
                 // replenish stat

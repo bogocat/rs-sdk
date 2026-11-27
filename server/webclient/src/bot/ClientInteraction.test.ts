@@ -74,6 +74,7 @@ mock.module('#/client/MobileKeyboard.js', () => ({
 };
 
 const { Client } = await import('../client/Client.js');
+const { interactPlayer: liteInteractPlayer, spellOnLoc: liteSpellOnLoc } = await import('../lite/actions.js');
 const { default: LocType } = await import('#/config/LocType.js');
 const { default: ObjType } = await import('#/config/ObjType.js');
 const { default: IfType } = await import('#/config/IfType.js');
@@ -440,6 +441,16 @@ describe('interactPlayer', () => {
         expect(payload).toEqual([5]);
     });
 
+    test('stationary attacks emit OPPLAYER2 without installing a melee route', () => {
+        const opcodes: number[] = [], payload: number[] = [];
+        const client = playerClient(opcodes, payload);
+        client.tryMove = () => { throw new Error('stationary attack attempted a route'); };
+        expect(Client.prototype.interactPlayer.call(client, 5, 2, false))
+            .toEqual({ success: true, routed: false });
+        expect(opcodes).toEqual([ClientProt.OPPLAYER2]);
+        expect(payload).toEqual([5]);
+    });
+
     test('sends OPPLAYER5, which the engine binds but the client used to reject', () => {
         const opcodes: number[] = [];
         const payload: number[] = [];
@@ -531,6 +542,30 @@ describe('clickComponent', () => {
         expect(Client.prototype.clickComponent.call(client, 3903)).toBe(true);
         expect(opcodes).toEqual([ClientProt.IF_BUTTON]);
         expect(payload).toEqual([3903]);
+    });
+});
+
+describe('setSpecialAttack', () => {
+    test('sends IF_BUTTON for the bar on the current combat tab', () => {
+        defineComponent(7560, { children: [7561] });
+        defineComponent(7561, { hide: false, children: [7562] });
+        defineComponent(7562, { buttonType: BUTTON_OK, buttonText: 'Use @gre@Special Attack' });
+
+        const opcodes: number[] = [];
+        const payload: number[] = [];
+        const client: any = {
+            ingame: true,
+            out: { p2: (value: number) => payload.push(value) },
+            writePacketOpcode: (opcode: number) => opcodes.push(opcode),
+            clickComponent: Client.prototype.clickComponent,
+            sideIcon: [7560],
+            var: []
+        };
+        client.var[300] = 1000;
+
+        expect(Client.prototype.setSpecialAttack.call(client, true).success).toBe(true);
+        expect(opcodes).toEqual([ClientProt.IF_BUTTON]);
+        expect(payload).toEqual([7562]);
     });
 });
 
@@ -726,4 +761,80 @@ describe('loc routing', () => {
         expect(opcodes).toEqual([ClientProt.OPLOCU]);
         expect(payload).toEqual([2512, 3468, 1996, 954, 0, 3214]);
     });
+
+    function spellOnLocClient(opcodes: number[], payload: number[]) {
+        return {
+            ingame: true,
+            out: { p2: (value: number) => payload.push(value) },
+            localPlayer: { routeX: [12], routeZ: [8] },
+            mapBuildBaseX: 2720,
+            mapBuildBaseZ: 9280,
+            routeToLoc: () => false,
+            writePacketOpcode: (opcode: number) => opcodes.push(opcode)
+        };
+    }
+
+    test('spellOnLoc dispatches OPLOCT (x, z, loc, spellCom) even when routing fails', () => {
+        // Legends' Quest: Charge Water Orb (magic:water_orb) on the Ancient Gate (lgmagictrialgateclosed).
+        defineLoc(2930, {});
+        LocType.numDefinitions = 5000;
+        const opcodes: number[] = [];
+        const payload: number[] = [];
+
+        const result = Client.prototype.spellOnLoc.call(spellOnLocClient(opcodes, payload) as never, 2762, 9313, 2930, 1179);
+
+        expect(result).toEqual({ success: true, routed: false });
+        expect(opcodes).toEqual([ClientProt.OPLOCT]);
+        expect(payload).toEqual([2762, 9313, 2930, 1179]);
+    });
+
+    test('spellOnLoc refuses unknown loc ids and out-of-scene tiles without sending', () => {
+        defineLoc(2930, {});
+        LocType.numDefinitions = 5000;
+        const opcodes: number[] = [];
+        const payload: number[] = [];
+        const client = spellOnLocClient(opcodes, payload) as never;
+
+        expect(Client.prototype.spellOnLoc.call(client, 2762, 9313, 5000, 1179)).toEqual({ success: false, reason: 'invalid_target' });
+        expect(Client.prototype.spellOnLoc.call(client, 2762, 9313, -1, 1179)).toEqual({ success: false, reason: 'invalid_target' });
+        expect(Client.prototype.spellOnLoc.call(client, 2762, 9313, 1.5, 1179)).toEqual({ success: false, reason: 'invalid_target' });
+        expect(Client.prototype.spellOnLoc.call(client, 3200, 3200, 2930, 1179)).toEqual({ success: false, reason: 'out_of_scene' });
+        expect(opcodes).toEqual([]);
+        expect(payload).toEqual([]);
+    });
+});
+
+test('action bridge dispatches spellOnLoc through the lite client', () => {
+    const opcodes: number[] = [], payload: number[] = [];
+    LocType.numDefinitions = 5000;
+    const client: any = {
+        isInGame: () => true,
+        localPlayer: { routeX: [12], routeZ: [8] },
+        toSceneTile: (x: number, z: number) => ({ x: x - 2720, z: z - 9280 }),
+        routeToLoc: () => true,
+        writeOpcode: (op: number) => opcodes.push(op),
+        out: { p2: (v: number) => payload.push(v) }
+    };
+    client.spellOnLoc = (x: number, z: number, loc: number, spell: number) => liteSpellOnLoc(client, x, z, loc, spell);
+    client.projectTileToScreen = () => null;
+    const result = new ActionExecutor(client).execute({ type: 'spellOnLoc', x: 2762, z: 9313, locId: 2930, spellComponent: 1179, reason: 'test' });
+    expect(result).toMatchObject({ success: true, phase: 'dispatch' });
+    expect(opcodes).toEqual([ClientProt.OPLOCT]);
+    expect(payload).toEqual([2762, 9313, 2930, 1179]);
+});
+
+test('Lite stationary ranged attack does not invoke movement or collision rebuilding',()=>{
+ const opcodes:number[]=[],payload:number[]=[];
+ const client:any={isInGame:()=>true,localPlayer:{routeX:[1],routeZ:[1]},players:{5:{routeX:[8],routeZ:[1]}},writeOpcode:(op:number)=>opcodes.push(op),out:{p2:(v:number)=>payload.push(v)},ensureCollision:()=>{throw Error('unexpected route');}};
+ expect(liteInteractPlayer(client,5,2,false)).toEqual({success:true,routed:false});
+ expect(opcodes).toEqual([ClientProt.OPPLAYER2]);expect(payload).toEqual([5]);
+});
+
+test('action bridge preserves stationary attack routing and reports that no route was sent',()=>{
+ const opcodes:number[]=[],payload:number[]=[];
+ const client:any={isInGame:()=>true,localPlayer:{routeX:[1],routeZ:[1]},players:{5:{routeX:[8],routeZ:[1]}},writeOpcode:(op:number)=>opcodes.push(op),out:{p2:(v:number)=>payload.push(v)},ensureCollision:()=>{throw Error('unexpected approach route');},projectPlayerToScreen:()=>null};
+ client.interactPlayer=(i:number,o:number,approach:boolean)=>liteInteractPlayer(client,i,o,approach);
+ const result=new ActionExecutor(client).execute({type:'interactPlayer',playerIndex:5,optionIndex:2,approach:false,reason:'stationary ranged attack'});
+ expect(result).toMatchObject({success:true,phase:'dispatch',data:{routed:false}});
+ expect(opcodes).toEqual([ClientProt.OPPLAYER2]);expect(payload).toEqual([5]);
 });

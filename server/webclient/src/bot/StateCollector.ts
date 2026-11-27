@@ -8,6 +8,7 @@ import type ClientObj from '#/dash3d/ClientObj.js';
 import IfType from '#/config/IfType.js';
 import { collectGEState } from './ge-state.js';
 import { getDialogPageId } from './dialog-page.js';
+import { specialAttackActive, specialEnergyPercent } from './SpecialAttack.js';
 import ObjType from '#/config/ObjType.js';
 import NpcType from '#/config/NpcType.js';
 import LocType from '#/config/LocType.js';
@@ -164,7 +165,7 @@ export class BotStateCollector implements ScanProvider {
 
         return {
             tick: currentTick,
-            combatTargetTelemetryVersion: 1,
+            combatTargetTelemetryVersion: 2,
             revision: this.publicationRevision,
             player: this.collectPlayerState(currentTick, clientCycle),
             skills: this.collectSkills(),
@@ -194,6 +195,8 @@ export class BotStateCollector implements ScanProvider {
             // head icon or blindly click a control that might already be set.
             isSkulled: (c.var?.[78] ?? 0) > 0,
             autoRetaliateEnabled: (c.var?.[172] ?? 1) === 0,
+            specialEnergy: specialEnergyPercent(c.var),
+            specialActive: specialAttackActive(c.var),
             opFeedback: this.collectOpFeedback(currentTick)
         };
     }
@@ -1040,6 +1043,13 @@ export class BotStateCollector implements ScanProvider {
                 combatTargetType: target.type,
                 combatTargetIndex: target.index,
                 inCombat: corroborated,
+                animId: player.primaryAnim ?? -1,
+                spotanimId: player.spotanimId ?? -1,
+                weaponId: (player.appearance?.[3] ?? 0) >= 512 ? player.appearance[3]! - 512 : null,
+                weaponName: (player.appearance?.[3] ?? 0) >= 512 ? ObjType.list(player.appearance[3]! - 512).name ?? 'Unknown' : 'Unarmed',
+                headicons: player.headicons ?? 0,
+                hp: corroborated && player.totalHealth > 0 ? player.health : null,
+                maxHp: corroborated && player.totalHealth > 0 ? player.totalHealth : null,
                 reachable: this.reachProbeReady()
                     ? this.reachProbe.canReachEntity(player.routeX?.[0] ?? (player.x || 0) >> 7, player.routeZ?.[0] ?? (player.z || 0) >> 7, 1)
                     : undefined

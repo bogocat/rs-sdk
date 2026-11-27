@@ -600,7 +600,14 @@ class World {
             printError('Removing all players...');
 
             for (const player of this.playerLoop.all()) {
-                this.removePlayer(player);
+                try {
+                    this.removePlayer(player);
+                } catch (cleanupError) {
+                    // A failed save (for example SQLITE_FULL) can also fail here.
+                    // Keep trying the remaining players, then exit so the host can
+                    // restart us instead of serving HTTP with a dead game loop.
+                    console.error(`Failed to remove ${player.username} during fatal shutdown`, cleanupError);
+                }
             }
 
             // TODO inform Friends server that the world has gone offline
@@ -689,7 +696,7 @@ class World {
 
         for (const player of this.playerLoop.all()) {
             try {
-                player.playtime++;
+                player.advancePlaytime(this.tickRate > 0 ? this.tickRate : World.TICKRATE);
 
                 if (this.currentTick % World.AFK_EVENTRATE === 0) {
                     player.afkEventReady = Math.random() < (player.zonesAfk() ? World.AFK_CHANCE2 : World.AFK_CHANCE1);
@@ -810,6 +817,12 @@ class World {
                 if ((player.masks & PlayerInfoProt.EXACT_MOVE) == 0) {
                     player.validateDistanceWalked();
                 }
+
+                if (!player.delayed) {
+                    player.safeX = player.x;
+                    player.safeZ = player.z;
+                    player.safeLevel = player.level;
+                }
             } catch (err) {
                 console.error(err);
                 console.warn(`[LOGOUT DEBUG] Server exception during player tick for ${player.username} - forcing logout`);
@@ -860,29 +873,7 @@ class World {
                 if (!this.shutdown && (removed >= 10 || (removed > 0 && performance.now() - started >= budgetMs))) continue;
                 player.closeModal();
 
-                let queueDiscardable = true;
-                for (const request of player.queue.all()) {
-                    if (request.type === PlayerQueueType.LONG) {
-                        const logoutAction = request.args[0];
-                        if (logoutAction === 1) {
-                            // ^discard
-                            continue;
-                        }
-                    }
-                    queueDiscardable = false;
-                    break;
-                }
-                if (player.canAccess() && player.engineQueue.head() === null && queueDiscardable) {
-                    const script = ScriptProvider.getByTriggerSpecific(ServerTriggerType.LOGOUT, -1, -1);
-                    if (!script) {
-                        printError('LOGOUT TRIGGER IS BROKEN!');
-                        continue;
-                    }
-
-                    const state = ScriptRunner.init(script, player);
-                    state.pointerAdd(ScriptPointer.ProtectedActivePlayer);
-                    ScriptRunner.execute(state);
-
+                if (this.canRemoveNow(player) && this.runLogoutTrigger(player)) {
                     this.removePlayer(player);
                     removed++;
                 }
@@ -901,6 +892,39 @@ class World {
         }
 
         this.cycleStats[WorldStat.LOGOUT] = Date.now() - start;
+    }
+
+    // True when removing the player would not discard a suspended or queued
+    // script (death, teleports, ...). Only ^discard logout-action queues may be dropped.
+    private canRemoveNow(player: Player): boolean {
+        // canAccess() waives everything once shutdown starts, but a player
+        // suspended mid-death would be saved before item loss. Delays are a few
+        // ticks; processShutdown force-removes stragglers after 1024.
+        if (player.delayed || !player.canAccess() || player.engineQueue.head() !== null) {
+            return false;
+        }
+        for (const request of player.queue.all()) {
+            if (request.type !== PlayerQueueType.LONG || request.args[0] !== 1) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // [logout,_] banks clock-based varps (antifire, skull, pvp death mark) as
+    // remaining durations for [login,_] to rebase, and tears down duel, castle
+    // wars and follower state. Every path that ends a session must run it.
+    private runLogoutTrigger(player: Player): boolean {
+        const script = ScriptProvider.getByTriggerSpecific(ServerTriggerType.LOGOUT, -1, -1);
+        if (!script) {
+            printError('LOGOUT TRIGGER IS BROKEN!');
+            return false;
+        }
+
+        const state = ScriptRunner.init(script, player);
+        state.pointerAdd(ScriptPointer.ProtectedActivePlayer);
+        ScriptRunner.execute(state);
+        return true;
     }
 
     private processLogins(): void {
@@ -928,9 +952,8 @@ class World {
             if (processed >= 10 || (processed > 0 && performance.now() - started >= budgetMs)) break;
             this.newPlayers.delete(queuedPlayer);
             processed++;
-            let player = queuedPlayer;
+            const player = queuedPlayer;
             if (player instanceof NetworkPlayer && (!isClientConnected(player) || player.client.state < 0)) continue;
-            let transferred = false;
             // prevent logging in if a player save is being flushed
             if (this.logoutRequests.has(player.username)) {
                 player.addSessionLog(LoggerEventType.ENGINE, 'Tried to log in - old session is mid-logout');
@@ -960,6 +983,8 @@ class World {
 
                     if (isClientConnected(other)) {
                         player.addSessionLog(LoggerEventType.MODERATOR, 'Logged to world ' + Environment.node.id + ' replacing session', other.client.uuid);
+                        // logout, not just close, or a still-live old client reconnects back
+                        other.logout();
                         other.client.close();
                     }
 
@@ -985,56 +1010,84 @@ class World {
                 }
             }
 
-            // player already logged in - kick the existing session and transfer their state to the new login
+            // player already logged in - hand the new client to the player already in
+            // the world. The session never ends, so nothing is saved, reloaded or
+            // discarded: a death, duel, delay or combat lock in progress carries on
+            // under the new client, and [logout,_]/[login,_] don't run. (This used to
+            // snapshot, remove and reload the player, which dropped the death script
+            // mid-death, skipped the combat lock, and rebased logout timers twice.)
             for (const other of this.playerLoop.all()) {
                 if (player.username !== other.username) {
                     continue;
                 }
 
-                if (player instanceof NetworkPlayer) {
-                    player.addSessionLog(LoggerEventType.ENGINE, 'Kicking existing session to allow new login');
+                if (!(other instanceof NetworkPlayer) || !(player instanceof NetworkPlayer)) {
+                    if (isClientConnected(player)) {
+                        player.addSessionLog(LoggerEventType.ENGINE, 'Tried to log in - already logged in');
+                        player.client.send(Uint8Array.from([5]));
+                        player.client.close();
+                    }
+                    continue player;
                 }
-                other.addSessionLog(LoggerEventType.ENGINE, 'Kicked due to login from another session');
 
-                // Close any open modal BEFORE snapshotting. save() only serializes
-                // scope=perm invs, so anything parked in a temp inv behind an open
-                // interface (tradeoffer, dueloffer, duelwinnings, partyroom_tempinv,
-                // trawler_rewardinv) is deleted unless the interface's [if_close]
-                // return-to-inventory script runs first. The logout and reconnect
-                // paths both already do this; the takeover path did not, so logging
-                // in from a second client mid-trade silently destroyed the offer.
-                other.closeModal();
+                player.addSessionLog(LoggerEventType.ENGINE, 'Taking over existing session');
+                other.addSessionLog(LoggerEventType.ENGINE, 'Session taken over by a new login', player.client.uuid);
 
-                // Save the existing player's in-memory state before removing them
-                // This prevents losing progress when the new login was loaded from stale disk save
-                const existingSave = other.save();
-                const client = isClientConnected(player) ? player.client : null;
+                // same progress save the reconnect path makes
+                this.loginThread.postMessage({
+                    type: 'player_autosave',
+                    username: other.username,
+                    save: other.save()
+                });
 
-                // Re-create the new player from the existing player's current state
-                const transferredPlayer = PlayerLoading.load(player.username, new Packet(existingSave), client);
-
-                // Preserve login metadata from the original login response
-                transferredPlayer.reconnecting = player.reconnecting;
-                transferredPlayer.staffModLevel = player.staffModLevel;
-                transferredPlayer.lowMemory = player.lowMemory;
-                transferredPlayer.muted_until = player.muted_until;
-                transferredPlayer.members = player.members;
-                transferredPlayer.messageCount = player.messageCount;
-
-                // Remove the old player WITHOUT flushing to disk
-                // State is already transferred to the new player, so no need to save
-                // This avoids a race condition where the old logout could interfere with the new player's save
-                if (other instanceof NetworkPlayer && ipCounts) {
+                if (ipCounts) {
                     const oldIp = other.client.remoteAddress;
+                    const newIp = player.client.remoteAddress;
                     ipCounts.set(oldIp, Math.max(0, (ipCounts.get(oldIp) ?? 0) - 1));
+                    ipCounts.set(newIp, (ipCounts.get(newIp) ?? 0) + 1);
                 }
-                this.removePlayerWithoutSave(other);
 
-                // Finish admission in this iteration. Deferring the transferred
-                // player behind the backlog would leave the account out of the world.
-                player = transferredPlayer;
-                transferred = true;
-                break;
+                if (isClientConnected(other)) {
+                    // a plain close reads as "connection lost" and the old client
+                    // reconnects, taking the player back: the two clients then
+                    // bounce it between them. A logout sends it to the title screen.
+                    other.logout();
+                    other.client.close();
+                }
+                other.client = player.client;
+                other.client.player = other;
+                other.session = other.client.uuid;
+
+                // login metadata comes from this login's response
+                other.staffModLevel = player.staffModLevel;
+                other.lowMemory = player.lowMemory;
+                other.muted_until = player.muted_until;
+                other.members = player.members;
+                other.messageCount = player.messageCount;
+
+                // the new client means to play: drop a pending logout from the old
+                // one, and don't let an idle/no-response timer from it fire
+                other.requestLogout = false;
+                other.requestIdleLogout = false;
+                other.loggingOut = false;
+                other.lastConnected = this.currentTick;
+                other.lastResponse = this.currentTick;
+
+                // a fresh login response (not reconnect's 15): the client resets fully
+                other.client.state = 1;
+                other.client.send(Uint8Array.from([2, Math.min(other.staffModLevel, 2), 1]));
+
+                rsbuf.cleanupPlayerBuildArea(other.slot);
+                other.onTakeover();
+
+                this.friendThread.postMessage({
+                    type: 'player_login',
+                    username: other.username,
+                    chatModePrivate: other.privateChat,
+                    staffLvl: other.staffModLevel
+                });
+
+                continue player;
             }
 
             // prevent logging in when the server is shutting down
@@ -1047,12 +1100,12 @@ class World {
                 continue;
             }
 
-            // Session transfers replace an existing slot; only net-new sessions
-            // are subject to the per-IP connection cap.
+            // Takeovers and reconnects reuse an existing slot and never get here;
+            // only net-new sessions are subject to the per-IP connection cap.
             if (player instanceof NetworkPlayer && ipCounts) {
                 const ip = player.client.remoteAddress;
                 const count = ipCounts.get(ip) ?? 0;
-                if (!transferred && count >= World.PLAYER_MAX_PER_IP) {
+                if (count >= World.PLAYER_MAX_PER_IP) {
                     player.addSessionLog(LoggerEventType.ENGINE, `Tried to log in - too many connections from ${ip}`);
                     this.forceLogout(player, 7);
                     continue;
@@ -1850,35 +1903,21 @@ class World {
         player.addSessionLog(LoggerEventType.MODERATOR, 'Logged out');
         this.flushPlayer(player);
 
-        this.friendThread.postMessage({
-            type: 'player_logout',
-            username: player.username
-        });
-    }
-
-    // Remove player during session takeover - don't flush to disk since state is transferred to new session
-    removePlayerWithoutSave(player: Player): void {
-        if (player.slot === -1) {
-            return;
+        // A queued login for this name (a takeover still waiting, or one behind
+        // the per-tick login budget) was loaded from a save older than the one
+        // just flushed. Admitting it now would restore that older state - items
+        // given away since would exist twice - so make the client log in again.
+        for (const pending of this.newPlayers) {
+            if (pending.username !== player.username) {
+                continue;
+            }
+            this.newPlayers.delete(pending);
+            if (isClientConnected(pending)) {
+                pending.addSessionLog(LoggerEventType.ENGINE, 'Tried to log in - loaded before the previous session logged out');
+                pending.client.send(Uint8Array.from([5]));
+                pending.client.close();
+            }
         }
-
-        console.warn(`[LOGOUT DEBUG] Server removePlayerWithoutSave() called for ${player.username} (session takeover)`);
-        if (isClientConnected(player)) {
-            player.logout();
-            player.client.close();
-        }
-
-        rsbuf.removePlayer(player.slot);
-        this.gameMap.getZone(player.x, player.z, player.level).leave(player);
-        delete this.players[player.slot];
-        player.unlink();
-        changeNpcCollision(player.width, player.x, player.z, player.level, false);
-        player.cleanup();
-
-        player.isActive = false;
-
-        player.addSessionLog(LoggerEventType.MODERATOR, 'Logged out (session takeover)');
-        // Don't call flushPlayer - state is already transferred to the new session
 
         this.friendThread.postMessage({
             type: 'player_logout',

@@ -144,6 +144,14 @@ export interface NearbyPlayer {
     combatTargetType?: 'npc' | 'player' | 'none';
     combatTargetIndex?: number;
     inCombat?: boolean;
+    /** Client-visible appearance and attack observations for overhead selection. */
+    animId?: number;
+    spotanimId?: number;
+    weaponId?: number|null;
+    weaponName?: string;
+    headicons?: number;
+    hp?: number|null;
+    maxHp?: number|null;
 }
 
 /**
@@ -595,6 +603,10 @@ export interface BotWorldState {
     isSkulled?: boolean;
     /** Absent when the connected client predates authoritative auto-retaliate telemetry. */
     autoRetaliateEnabled?: boolean;
+    /** Special attack energy in percent (0-100). Absent when the connected client predates it. */
+    specialEnergy?: number;
+    /** The special attack is switched on for the next hit. Absent when the connected client predates it. */
+    specialActive?: boolean;
     /** Absent when the connected client predates the signal. */
     opFeedback?: OpFeedbackState;
 }
@@ -606,7 +618,7 @@ export type BotAction =
     | { type: 'wait'; reason: string; ticks?: number }
     | { type: 'talkToNpc'; npcIndex: number; reason: string }
     | { type: 'interactNpc'; npcIndex: number; optionIndex: number; reason: string }
-    | { type: 'interactPlayer'; playerIndex: number; optionIndex: number; reason: string }
+    | { type: 'interactPlayer'; playerIndex: number; optionIndex: number; approach?: boolean; reason: string }
     | { type: 'clickDialogOption'; optionIndex: number; reason: string; guard?: { pageId: string; componentId: number } }
     // clickComponent: IF_BUTTON packet - for simple buttons, spellcasting, etc.
     | { type: 'clickComponent'; componentId: number; reason: string }
@@ -630,6 +642,7 @@ export type BotAction =
     | { type: 'closeShop'; reason: string }
     | { type: 'closeModal'; reason: string }
     | { type: 'setCombatStyle'; style: number; reason: string }
+    | { type: 'setSpecialAttack'; on: boolean; reason: string }
     | { type: 'useItemOnItem'; sourceSlot: number; targetSlot: number; reason: string }
     | { type: 'useItemOnLoc'; itemSlot: number; x: number; z: number; locId: number; reason: string }
     | { type: 'useItemOnNpc'; itemSlot: number; npcIndex: number; reason: string }
@@ -639,6 +652,7 @@ export type BotAction =
     | { type: 'spellOnPlayer'; playerIndex: number; spellComponent: number; reason: string }
     | { type: 'spellOnItem'; slot: number; spellComponent: number; reason: string }
     | { type: 'spellOnGroundItem'; x: number; z: number; itemId: number; spellComponent: number; reason: string }
+    | { type: 'spellOnLoc'; x: number; z: number; locId: number; spellComponent: number; reason: string }
     | { type: 'setTab'; tabIndex: number; reason: string }
     | { type: 'bankDeposit'; slot: number; amount: number; reason: string }
     | { type: 'bankWithdraw'; slot: number; amount: number; reason: string }

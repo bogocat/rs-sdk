@@ -35,7 +35,7 @@ import { ChatHistory } from './chat-history';
 import { executionContext, executionWait, throwIfExecutionAborted } from './execution-context';
 import { redactCredentials } from './redact';
 import * as pathfinding from './pathfinding';
-import { resolveInterfaceOption, shortestNameMatch, type InterfaceOptionSelector } from './action-quantity';
+import { matchesPlayerName, playerNameForms, resolveInterfaceOption, shortestNameMatch, type InterfaceOptionSelector } from './action-quantity';
 
 /**
  * Apply {@link FindOptions} to a find* winner. `shortestNameMatch` already
@@ -68,6 +68,17 @@ function selectorLabel(selector: InterfaceOptionSelector): string {
  * - "localhost" or "localhost:PORT" → ws://localhost:PORT (plain WS)
  * - anything else → wss://HOST/gateway (TLS, remote gateway path)
  */
+// The demo server moved from rs-sdk-demo.fly.dev to rs-sdk.maxbittker.com.
+// Older bot.env files keep the old name; route them to the new one.
+const LEGACY_SERVER_HOSTS: Record<string, string> = {
+    'rs-sdk-demo.fly.dev': 'rs-sdk.maxbittker.com',
+};
+
+/** The current hostname for a server name, mapping retired demo hostnames forward. */
+export function canonicalServerHost(server: string): string {
+    return LEGACY_SERVER_HOSTS[server] ?? server;
+}
+
 export function deriveGatewayUrl(server?: string): string {
     // GATEWAY_URL overrides derivation for hosts where SERVER doubles as the
     // web origin but not the gateway (e.g. SERVER=localhost:8888 is the engine
@@ -75,6 +86,7 @@ export function deriveGatewayUrl(server?: string): string {
     // the same variable.
     if (typeof process !== 'undefined' && process.env?.GATEWAY_URL) return process.env.GATEWAY_URL;
     if (!server) return 'ws://localhost:7780';
+    server = canonicalServerHost(server);
     if (server.startsWith('ws://') || server.startsWith('wss://')) return server;
     const isLocal = server === 'localhost' || server.startsWith('localhost:');
     if (isLocal) {
@@ -89,7 +101,7 @@ export function deriveGatewayUrl(server?: string): string {
 // smaller. Keyed by the relayed URL deriveGatewayUrl produces; HTTP endpoints
 // keep using the relayed origin.
 const DIRECT_GATEWAYS: Record<string, string> = {
-    'wss://rs-sdk-demo.fly.dev/gateway': 'wss://rs-sdk-demo.fly.dev:7443',
+    'wss://rs-sdk.maxbittker.com/gateway': 'wss://rs-sdk.maxbittker.com:7443',
 };
 const directGatewayChecks = new Map<string, Promise<string>>();
 
@@ -765,7 +777,7 @@ export class BotSDK {
 
     /**
      * Read recent chat from a specific sender (case-insensitive, substring match
-     * on name), newest last, from the accumulated history. Handy for "what did
+     * on display or login name), newest last, from the accumulated history. Handy for "what did
      * my partner say?" without regex-matching the sender field yourself.
      *
      * @param name Sender name (or substring) to match.
@@ -773,9 +785,8 @@ export class BotSDK {
      */
     getChatFrom(name: string, opts: { limit?: number } = {}): GameMessage[] {
         const { limit = 20 } = opts;
-        const needle = name.toLowerCase();
         const filtered = this.chatHistory.all().filter(m =>
-            m.sender !== '' && m.sender.toLowerCase().includes(needle)
+            m.sender !== '' && matchesPlayerName(name, m.sender)
         );
         return limit > 0 ? filtered.slice(-limit) : filtered;
     }
@@ -786,7 +797,8 @@ export class BotSDK {
      * The easy way to coordinate two bots: `sdk.say('ready'); const reply =
      * await sdk.waitForChat({ from: 'partner', timeout: 60000 });`
      *
-     * @param opts.from Only accept this sender (case-insensitive substring).
+     * @param opts.from Only accept this sender (case-insensitive substring of
+     *   the display or login name).
      * @param opts.matching Only accept messages whose text matches this pattern.
      * @param opts.types Chat type codes to accept (default player chat: 1/2/3/6/7).
      * @param opts.includeSelf Accept your own messages (default false).
@@ -802,12 +814,11 @@ export class BotSDK {
     } = {}): Promise<GameMessage | null> {
         const { from, matching, types = PLAYER_CHAT_TYPES, includeSelf = false, timeout = 30000 } = opts;
         const typeSet = new Set(types);
-        const needle = from?.toLowerCase();
         const pattern = typeof matching === 'string' ? new RegExp(matching, 'i') : matching;
         const accepts = (m: GameMessage) =>
             typeSet.has(m.type) &&
             (includeSelf || !m.fromSelf) &&
-            (!needle || m.sender.toLowerCase().includes(needle)) &&
+            (!from || matchesPlayerName(from, m.sender)) &&
             (!pattern || pattern.test(m.text));
 
         // Private cursor starting "now" — does not consume getNewChat's cursor.
@@ -948,7 +959,7 @@ export class BotSDK {
     /** Find a nearby player by name pattern (shortest matching name wins, then nearest; reachable preferred). */
     findNearbyPlayer(pattern: string | RegExp, options?: FindOptions): NearbyPlayer | null {
         if (!this.state) return null;
-        return applyFindOptions(shortestNameMatch(this.state.nearbyPlayers, pattern), options);
+        return applyFindOptions(shortestNameMatch(this.state.nearbyPlayers, pattern, playerNameForms), options);
     }
 
     /** Get all nearby players, nearest first. */
@@ -1137,8 +1148,8 @@ export class BotSDK {
     }
 
     /** Interact with a player by index and option (1-5). Option 2 = Attack (wilderness), 3 = Follow, 4 = Trade. */
-    async sendInteractPlayer(playerIndex: number, option: number = 2): Promise<ActionResult> {
-        return this.sendAction({ type: 'interactPlayer', playerIndex, optionIndex: option, reason: 'SDK' });
+    async sendInteractPlayer(playerIndex: number, option: number = 2, options: { approach?: boolean } = {}): Promise<ActionResult> {
+        return this.sendAction({ type: 'interactPlayer', playerIndex, optionIndex: option, approach: options.approach, reason: 'SDK' });
     }
 
     /** Talk to an NPC by index. */
@@ -1504,6 +1515,34 @@ export class BotSDK {
         return this.sendAction({ type: 'setCombatStyle', style, reason: 'SDK' });
     }
 
+    /**
+     * Turn the special attack on (default) or off. Idempotent: it reads the current state and only
+     * clicks the bar when that changes something, so it never toggles an already-on special off.
+     * The equipped weapon must have a special; fails with `no_special_attack` or `insufficient_energy`
+     * (`data.specialEnergy` and `data.needed` are percent). Waits for the server to apply the click.
+     * Dragon battleaxe and Excalibur fire at once and never stay on.
+     */
+    async sendSpecialAttack(on: boolean = true): Promise<ActionResult> {
+        if (typeof on !== 'boolean') {
+            return { success: false, message: `Invalid on: ${on} (expected a boolean)`, reason: 'invalid_argument', phase: 'validation' };
+        }
+        const energyBefore = this.state?.specialEnergy ?? 0;
+        const result = await this.sendAction({ type: 'setSpecialAttack', on, reason: 'SDK' });
+        if (!result.success || !result.data?.clicked) return result;
+
+        // The click reaches the server a tick or so later; a second call before that
+        // would still read the old state and toggle the special back off.
+        const applied = result.data.instant
+            ? (s: BotWorldState) => (s.specialEnergy ?? energyBefore) < energyBefore
+            : (s: BotWorldState) => s.specialActive === on;
+        try {
+            await this.waitForCondition(applied, 3000);
+            return result;
+        } catch {
+            return { success: false, message: 'Clicked the special attack bar but the state did not change within 3s', reason: 'not_confirmed', phase: 'dispatch', data: result.data };
+        }
+    }
+
     // ============ Prayer ============
 
     /** Toggle a prayer on or off by name or index (0-14). */
@@ -1572,6 +1611,21 @@ export class BotSDK {
     /** Cast spell on ground item (e.g., Telekinetic Grab). */
     async sendSpellOnGroundItem(x: number, z: number, itemId: number, spellComponent: number): Promise<ActionResult> {
         return this.sendAction({ type: 'spellOnGroundItem', x, z, itemId, spellComponent, reason: 'SDK' });
+    }
+
+    /**
+     * Cast spell on a location (scenery) - OPLOCT. e.g. Legends' Quest's Charge
+     * Orb on the Ancient Gate: `sdk.sendSpellOnLoc(loc.x, loc.z, loc.id, component)`
+     * with a loc from `findNearbyLoc` and `Spells.CHARGE_WATER_ORB` (or earth, fire, air).
+     */
+    async sendSpellOnLoc(x: number, z: number, locId: number, spellComponent: number): Promise<ActionResult> {
+        const fields = { x, z, locId, spellComponent };
+        for (const [name, value] of Object.entries(fields)) {
+            if (!Number.isInteger(value) || value < 0 || value > 0xffff) {
+                return { success: false, message: `Invalid ${name}: ${value} (expected an integer 0-65535)`, reason: 'invalid_argument', phase: 'validation' };
+            }
+        }
+        return this.sendAction({ type: 'spellOnLoc', x, z, locId, spellComponent, reason: 'SDK' });
     }
 
     /** Switch to a UI tab by index. */

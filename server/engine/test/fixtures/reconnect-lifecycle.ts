@@ -2,6 +2,7 @@
 import { afterEach, expect, mock, spyOn, test } from 'bun:test';
 import { EventEmitter } from 'node:events';
 import type ClientSocket from '../../src/server/ClientSocket.js';
+import Packet from '../../src/io/Packet.js';
 
 class TestWorker extends EventEmitter {
     messages: unknown[] = [];
@@ -20,7 +21,59 @@ const { websocketHandlers } = await import('../../src/web/websocket.js');
 const { PlayerLoading } = await import('../../src/engine/entity/PlayerLoading.js');
 const { default: ScriptProvider } = await import('../../src/engine/script/ScriptProvider.js');
 const { default: ScriptRunner } = await import('../../src/engine/script/ScriptRunner.js');
+const { default: VarPlayerType } = await import('../../src/cache/config/VarPlayerType.js');
 const world = World as any;
+
+test('fatal cycle exits even when player cleanup also fails', () => {
+    const { p } = player(new NullClientSocket());
+    const second = player(new NullClientSocket()).p;
+    World.playerLoop.add(1n, p);
+    World.playerLoop.add(2n, second);
+    const cycle = spyOn(world, 'processWorld').mockImplementation(() => { throw new Error('disk full'); });
+    const cleanup = spyOn(World, 'removePlayer').mockImplementation(() => { throw new Error('save also failed'); });
+    const exit = spyOn(process, 'exit').mockImplementation((() => { throw new Error('exit requested'); }) as never);
+    const errors = spyOn(console, 'error').mockImplementation(() => {});
+    try {
+        expect(() => World.cycle()).toThrow('exit requested');
+        expect(cleanup).toHaveBeenCalledWith(p);
+        expect(cleanup).toHaveBeenCalledWith(second);
+        expect(cleanup).toHaveBeenCalledTimes(2);
+        expect(exit).toHaveBeenCalledWith(1);
+    } finally {
+        cycle.mockRestore(); cleanup.mockRestore(); exit.mockRestore(); errors.mockRestore();
+    }
+});
+
+test('single-pass varp serialization matches the existing save layout byte for byte', () => {
+    const get = spyOn(VarPlayerType, 'get').mockImplementation(id => ({
+        scope: id % 3 === 0 ? VarPlayerType.SCOPE_TEMP : VarPlayerType.SCOPE_PERM
+    }) as any);
+    try {
+        const { p } = player(new NullClientSocket());
+        for (const values of [[], [0, 0, 0], [123, 1, 127, 456, 128, 16384, 789, -1, 2147483647, 0, -2147483648]]) {
+            p.vars = new Int32Array(values);
+            const expected = new Packet(new Uint8Array(1024));
+            let count = 0;
+            for (let id = 0; id < values.length; id++) {
+                if (VarPlayerType.get(id).scope === VarPlayerType.SCOPE_PERM && values[id] !== 0) count++;
+            }
+            expected.p2(count);
+            for (let id = 0; id < values.length; id++) {
+                if (VarPlayerType.get(id).scope === VarPlayerType.SCOPE_PERM && values[id] !== 0) {
+                    expected.p2(id);
+                    expected.pVarInt(values[id]);
+                }
+            }
+            const save = p.save(false);
+            // Header, position, appearance, energy, playtime and 21 skill records.
+            const offset = 4 + 5 + 7 + 5 + 1 + 2 + 4 + 21 * 5;
+            expect(save.slice(offset, offset + expected.pos)).toEqual(expected.data.slice(0, expected.pos));
+            expect(PlayerLoading.verify(new Packet(save))).toBe(true);
+        }
+    } finally {
+        get.mockRestore();
+    }
+});
 
 afterEach(() => {
     for (const player of World.playerLoop.all()) player.unlink();
@@ -37,6 +90,27 @@ function player(client: ClientSocket) {
     p.addSessionLog = (_type, message) => logs.push(message);
     return { p, logs };
 }
+
+test('saved snapshots own their bytes after serialization packet reuse', () => {
+    const { p } = player(new NullClientSocket());
+    p.x = 3200; p.z = 3201;
+    const first = p.save(false);
+    const expected = first.slice();
+    expect(first.buffer.byteLength).toBe(first.byteLength);
+    expect(PlayerLoading.verify(new Packet(first))).toBe(true);
+    // Reuse and overwrite the released serialization packet before reading the save.
+    const reused = Packet.alloc(2);
+    reused.data.fill(255);
+    reused.release();
+    p.x = 3300;
+    const second = p.save(false);
+    expect(first).toEqual(expected);
+    expect(first).not.toEqual(second);
+    expect(PlayerLoading.verify(new Packet(first))).toBe(true);
+    const restored = PlayerLoading.load(p.username, new Packet(first), null);
+    expect(restored.x).toBe(3200);
+    expect(restored.z).toBe(3201);
+});
 
 function queuedReconnects(count: number, onSave = () => {}) {
     const entries = [];
@@ -136,43 +210,89 @@ test('cheap reconnects respect the count limit and closed queued sockets are dis
     }
 });
 
-test('a slow session takeover finishes admission before yielding, even at the IP cap', () => {
-    let elapsed = 0;
-    const clock = spyOn(performance, 'now').mockImplementation(() => elapsed);
+test('a takeover hands the new client to the player already in the world, even mid-death at the IP cap', () => {
     const entries = queuedReconnects(2);
-    entries[0].pending.reconnecting = false;
-    entries[0].active.slot = 1;
-    world.players[1] = entries[0].active;
+    const [taken] = entries;
+    taken.pending.reconnecting = false;
+    taken.pending.staffModLevel = 1;
+    taken.active.slot = 1;
+    world.players[1] = taken.active;
+    // mid ~player_death: suspended on p_delay with item loss still to run
+    taken.active.delayed = true;
+    taken.active.loggingOut = true;
     const events: string[] = [];
-    entries[0].active.closeModal = () => { events.push('close modal'); };
-    entries[0].active.save = () => { events.push('save'); elapsed += 120; return Uint8Array.of(42); };
-    entries[0].pending.staffModLevel = 1;
-    const loaded = new NetworkPlayer(entries[0].active.username, entries[0].active.username37, 1n, entries[0].next.client);
-    loaded.onLogin = () => { events.push('login'); };
-    loaded.addSessionLog = () => {};
-    const load = spyOn(PlayerLoading, 'load').mockImplementation((_name, packet) => {
-        expect([...packet.data]).toEqual([42]);
-        return loaded;
-    });
-    const remove = spyOn(World, 'removePlayerWithoutSave').mockImplementation(p => {
-        events.push('remove');
-        delete world.players[p.slot];
-        p.unlink();
-    });
-    const zone = spyOn(World.gameMap, 'getZone').mockReturnValue({ enter() {} } as any);
+    taken.active.save = () => { events.push('save'); return Uint8Array.of(42); };
+    taken.active.onTakeover = () => { events.push('takeover'); };
+    // a bare close makes the old client reconnect and take the player back
+    const oldClient = taken.active.client;
+    taken.active.logout = () => { events.push(taken.active.client === oldClient ? 'logout old client' : 'logout new client'); };
+    const remove = spyOn(World, 'removePlayer');
+    const execute = spyOn(ScriptRunner, 'execute');
     try {
         world.processLogins();
-        expect(events).toEqual(['close modal', 'save', 'remove', 'login']);
-        expect([...World.playerLoop.all()]).toContain(loaded);
-        expect(world.players[loaded.slot]).toBe(loaded);
-        expect(loaded.staffModLevel).toBe(1);
-        expect(World.newPlayers.size).toBe(1);
-        expect(entries[0].next.sent).toEqual([[2, 1, 1]]);
-        world.processLogins();
+        expect(events).toEqual(['save', 'logout old client', 'takeover']);
+        expect(remove).not.toHaveBeenCalled();
+        expect(execute).not.toHaveBeenCalled(); // no [logout,_] or [login,_]
+        expect([...World.playerLoop.all()]).toContain(taken.active);
+        expect(world.players[1]).toBe(taken.active);
+        expect(taken.active.client).toBe(taken.next.client);
+        expect(taken.next.client.player).toBe(taken.active);
+        expect(taken.next.sent).toEqual([[2, 1, 1]]);
+        expect(taken.active.staffModLevel).toBe(1);
+        expect(taken.active.delayed).toBe(true);
+        expect(taken.active.loggingOut).toBe(false);
         expect(World.newPlayers.size).toBe(0);
         expect(entries[1].next.sent).toEqual([[15]]);
     } finally {
-        clock.mockRestore(); load.mockRestore(); remove.mockRestore(); zone.mockRestore();
+        remove.mockRestore(); execute.mockRestore();
+    }
+});
+
+test('a takeover replays the client state [login,_] would have set', () => {
+    const old = websocket();
+    const { p } = player(old.client);
+    p.slot = 7;
+    p.playerOps[2] = { value: 'Attack', primary: 0 };
+    p.playerOps[3] = { value: 'Follow', primary: 0 };
+    p.minimapState = 2;
+    p.overlay = 123;
+    p.lastOverlay = 123;
+    p.tabs[0] = -1; // no combat tab yet (tutorial island): the sync must not hand one out
+    const written: string[] = [];
+    p.write = message => { written.push(message.constructor.name); };
+    p.onReconnect = () => { written.push('reconnect'); };
+    const multi = spyOn(World.gameMap, 'isMulti').mockReturnValue(true);
+    const sync = spyOn(ScriptProvider, 'getByName').mockImplementation(name => (name === '[proc,login_client_sync]' ? ({} as any) : undefined));
+    const init = spyOn(ScriptRunner, 'init').mockImplementation((_script, self, _target, args) => {
+        expect(self).toBe(p);
+        expect(args).toEqual([0]);
+        return {} as any;
+    });
+    const execute = spyOn(ScriptRunner, 'execute').mockImplementation(() => { written.push('login_client_sync'); return 0 as any; });
+    try {
+        p.onTakeover();
+        expect(written).toEqual(expect.arrayContaining(['ChatFilterSettings', 'FriendlistLoaded', 'UpdatePid', 'reconnect', 'MinimapToggle', 'SetMultiway', 'login_client_sync']));
+        expect(written.filter(name => name === 'SetPlayerOp')).toHaveLength(2);
+        expect(written.indexOf('UpdatePid')).toBeLessThan(written.indexOf('reconnect'));
+        expect(p.lastOverlay).toBe(-1); // encodeOut() resends the open overlay
+    } finally {
+        multi.mockRestore(); sync.mockRestore(); init.mockRestore(); execute.mockRestore();
+    }
+});
+
+test('a normal logout refuses queued logins loaded before its save', () => {
+    const [entry, bystander] = queuedReconnects(2);
+    entry.pending.reconnecting = false;
+    entry.active.slot = 1;
+    world.players[1] = entry.active;
+    const flush = spyOn(World, 'flushPlayer').mockImplementation(() => {});
+    const zone = spyOn(World.gameMap, 'getZone').mockReturnValue({ leave() {} } as any);
+    try {
+        World.removePlayer(entry.active);
+        expect([...World.newPlayers]).toEqual([bystander.pending]);
+        expect(entry.next.sent).toEqual([[5]]);
+    } finally {
+        flush.mockRestore(); zone.mockRestore();
     }
 });
 

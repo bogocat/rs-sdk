@@ -8,7 +8,7 @@ import { existsSync, statSync } from 'fs';
 import { writeFile } from 'fs/promises';
 import { join } from 'path';
 
-const DEFAULT_SERVER = 'https://rs-sdk-demo.fly.dev';
+const DEFAULT_SERVER = 'https://rs-sdk.maxbittker.com';
 const OUTPUT_PATH = join(import.meta.dir, 'collision-data.json');
 
 async function fetchCollisionData(server: string, force: boolean) {
@@ -31,6 +31,13 @@ async function fetchCollisionData(server: string, force: boolean) {
     const body = await response.arrayBuffer();
     if (body.byteLength === 0) {
         throw new Error(`${url} returned an empty body`);
+    }
+
+    // A server older than the diagonal-door export (shape 9) silently omits
+    // those doors, which would put walls back across e.g. the Wizards' Tower.
+    const doors: number[][] = JSON.parse(new TextDecoder().decode(body)).doors ?? [];
+    if (!doors.some(d => d[3] === 9)) {
+        throw new Error(`${url} exported no diagonal doors - that server predates the diagonal-door export; refresh from one running current main`);
     }
 
     await writeFile(OUTPUT_PATH, new Uint8Array(body));
