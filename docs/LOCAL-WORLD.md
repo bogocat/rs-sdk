@@ -13,10 +13,13 @@ Three processes on tower, all local, no WAN hop:
 | gateway (SDK bridge) | `bun run gateway` in `server/gateway` | `127.0.0.1:7780` |
 | webclient bundle | `bun run build` in `server/webclient` (one-shot, not a server) | — |
 
-`server/webclient/out/bot` must be copied to `server/engine/public/bot` once per client
-rebuild (the engine serves it from there).
+Both browser bundles are static, served by the engine from `public/`: `out/bot` ->
+`public/bot` (bot client at `/bot`) and `out/standard` -> `public/client` (human client at
+`/vanilla`). Rebuild and re-copy after any client revision bump, or the lite runner exits 3
+(`OutdatedClientError`):
 
 ```sh
+scripts/local-world.sh build                 # bundle + copy both clients
 scripts/local-world.sh start [tickrate_ms]   # default 100ms
 scripts/local-world.sh status
 scripts/local-world.sh stop
@@ -81,6 +84,12 @@ full tutorial kit (bronze axe/pickaxe/sword/dagger, bow + arrows, runes, food).
   This is a *controller* — it takes over the account and kills a running `runScript`
   (`gateway.ts:568`). Use it only when no batch is running, e.g. to look around or
   hand-drive.
+- **Batches and measurement:** `RS_BOT_ENV=... bash scripts/batch.sh <bot> <script.ts>`
+  writes `runs/traces/<session>.jsonl` plus `bots/<bot>/status.json`. `bun scripts/status.ts
+  <bot>` prints levels, the last batch and the hiscores row (exit 2 if a PASS left the row
+  unchanged); `bun scripts/trace.ts [--all]` prints a trace and checks its integrity.
+- **A/B:** `RUNS=3 DURATION_MS=120000 bash scripts/ab-gateway.sh <bot> <script.ts>`
+  alternates the two gateway arms and writes `runs/ab-<bot>-<stamp>.csv`.
 - **Logs:** `runs/<bot>-<stamp>-script.log` (script verdict + state dump) and
   `...-runner.log` (lite client). `bun scripts/status.ts <bot>` prints the persisted
   status/verdict (see `docs/AGENT-DESIGN.md` §4).

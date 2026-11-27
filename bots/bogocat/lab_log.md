@@ -133,3 +133,51 @@ community hiscores URL for a local profile.
 
 **Next:** M1 — trace recorder, `status.json`, one-screen status, then a fair A/B on the
 community server at a fixed level.
+
+## 2026-11-27 — M1 shipped; fair A/B says the gateway was never the lever
+
+**M1 observation layer** (`sdk/observe.ts`, `scripts/status.ts`, `scripts/trace.ts`):
+`RS_TRACE`/`RS_STATUS` write a JSONL action trace and `bots/<bot>/status.json` from
+`scripts/batch.sh` without touching any script. Trace integrity check passes on real
+runs (chain continuity, tickCost == recorded tick delta, required fields, no chat).
+`scripts/status.ts` exits 2 on "PASS but hiscores did not move" or a level mismatch.
+
+**Fair A/B, community server, 3 runs per arm, 120s each, alternating**
+(`scripts/ab-gateway.sh`, raw CSV in `runs/ab-bogocat-*.csv`):
+
+| arm | n | mean chops | ms/chop | chops/hr | mean ticks | xp/tick |
+|---|---|---|---|---|---|---|
+| local gateway | 3 | 20.7 | 5,210 | 691 | 307 | 42.1 |
+| server gateway | 3 | 19.3 | 5,426 | 664 | 305 | 39.7 |
+
+**4% apart, inside run-to-run spread** (5,210 vs 5,426; individual runs 4,691–6,023).
+All 6 runs passed; the server gateway did not drop once today, so October's "remote
+gateway is unreliable" reading was transient, not a property of the arm.
+
+**Correction to the Oct 22 note (and to plan v2 §1):** the gateway is *not* where the
+time goes. Per-action wall clock is ticks-per-chop × tick duration:
+
+| world | measured tick | ticks/chop | ms/chop |
+|---|---|---|---|
+| local, `NODE_TICKRATE=100` | 98ms | ~10–13 | 952–1,157 |
+| community (`fly.toml NODE_TICKRATE="400"`) | 391ms | ~10–13 | 4,691–6,023 |
+
+So the ~5x local speedup is the tickrate, full stop — treat `::speed`/`NODE_TICKRATE` as
+the knob and the gateway as a reliability choice. Local also avoids the
+takeover-cooldown and socket-drop classes, which is worth more than any latency win.
+
+**status.json ↔ hiscores verified** on the community character: local level total 92 ==
+hiscores Overall 92, then 93 == 93 after the next batch. Two parse bugs found on the way:
+- the player page columns are **rank | level | playtime**, there is no XP column
+  (`server/engine/src/web/pages/hiscores.ts:162-173`) — October's "overall 26,350xp" was
+  actually the rank;
+- the client exposes `Stat18`/`Stat19` placeholder skills, so summing every skill
+  overcounts the Overall level by 2; both are now filtered.
+
+**State after today:** community `bogocat` — Woodcutting 65, overall level 93, rank
+22,195, playtime 26m 10s. Local world `bogocat` — Woodcutting 63, left Tutorial Island
+via `bootstrap.ts`.
+
+**Next:** M1's remaining item is trace replay (re-run a recorded action sequence against
+recorded states) — the prerequisite for scoring a policy change instead of an action
+budget. Then M2 (bank loop).

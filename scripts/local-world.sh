@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Local rs-sdk world: engine + gateway, both on tower, loopback gateway.
 #
+#   scripts/local-world.sh build                 # bundle the web clients (after an upstream pull)
 #   scripts/local-world.sh start [tickrate_ms]   # default 100ms (4x the 400ms default)
 #   scripts/local-world.sh stop
 #   scripts/local-world.sh status
@@ -29,6 +30,18 @@ WEB_PORT=${WEB_PORT:-8888}
 AGENT_PORT=${AGENT_PORT:-7780}
 
 port_open() { (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }
+
+# Both browser clients are static bundles the engine serves from public/: the bot client
+# at /bot and the standard (human) client at /vanilla. A client revision bump means a
+# rebuild, otherwise the lite runner exits 3 (OutdatedClientError) and browsers get a
+# stale bundle.
+build() {
+    ( cd "$ROOT/server/webclient" && bun run build ) || return 1
+    cp -r "$ROOT/server/webclient/out/bot" "$ROOT/server/engine/public/bot"
+    mkdir -p "$ROOT/server/engine/public/client"
+    cp -r "$ROOT/server/webclient/out/standard/." "$ROOT/server/engine/public/client/"
+    echo "[local-world] clients built: /bot (bot client), /vanilla (human client)"
+}
 
 alive() {
     local pidfile=$1
@@ -104,9 +117,10 @@ status() {
 }
 
 case "${1:-}" in
+    build) build ;;
     start) start ;;
     stop) stop ;;
     restart) stop; start "$@" ;;
     status) status ;;
-    *) echo "usage: $0 {start [tickrate_ms]|stop|restart|status}" >&2; exit 1 ;;
+    *) echo "usage: $0 {build|start [tickrate_ms]|stop|restart|status}" >&2; exit 1 ;;
 esac

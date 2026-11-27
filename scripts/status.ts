@@ -18,7 +18,9 @@ if (!status) {
 }
 
 const order = ['Overall', 'Attack', 'Strength', 'Defence', 'Hitpoints', 'Ranged', 'Prayer', 'Magic', 'Cooking', 'Woodcutting', 'Fletching', 'Fishing', 'Firemaking', 'Crafting', 'Smithing', 'Mining', 'Herblore', 'Agility', 'Thieving', 'Runecraft'];
-const names = Object.keys(status.levels).sort((a, b) => {
+const names = Object.keys(status.levels)
+    .filter(n => !/^Stat\d+$/i.test(n))
+    .sort((a, b) => {
     const ia = order.indexOf(a);
     const ib = order.indexOf(b);
     return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib) || a.localeCompare(b);
@@ -57,8 +59,13 @@ const live = await (async () => {
         if (!res.ok) return { error: `HTTP ${res.status}` };
         const text = (await res.text()).replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ');
         const playtime = /([0-9]+m [0-9]+s|[0-9]+s)/.exec(text)?.[1] ?? null;
-        const overall = /Overall\s+([0-9,]+)/.exec(text)?.[1] ?? null;
-        return { playtime, overall: overall ? Number(overall.replace(/,/g, '')) : null };
+        // Row is: Overall | <rank> | <level> | <playtime> (no XP column on this page).
+        const row = /Overall\s+([0-9,]+|-)\s+([0-9,]+)/.exec(text);
+        return {
+            playtime,
+            overallRank: row?.[1] && row[1] !== '-' ? Number(row[1].replace(/,/g, '')) : null,
+            overallLevel: row?.[2] ? Number(row[2].replace(/,/g, '')) : null,
+        };
     } catch (err) {
         return { error: String((err as Error)?.message ?? err) };
     }
@@ -70,7 +77,11 @@ if (!live) {
 } else if ('error' in live) {
     console.log(`hiscores    unreadable: ${live.error}`);
 } else {
-    console.log(`hiscores    playtime ${live.playtime ?? '?'}  ·  overall ${live.overall ?? '?'}xp`);
+    console.log(`hiscores    rank ${live.overallRank ?? '?'}  ·  overall level ${live.overallLevel ?? '?'}  ·  playtime ${live.playtime ?? '?'}`);
+    if (live.overallLevel !== null && live.overallLevel !== totalLevel) {
+        console.log(`            level mismatch: local state sums ${totalLevel}, hiscores says ${live.overallLevel}`);
+        process.exitCode = 2;
+    }
     const recorded = status.hiscores;
     if (recorded?.playtime && live.playtime && recorded.playtime !== live.playtime) {
         console.log(`            moved since last batch (recorded ${recorded.playtime})`);
@@ -95,6 +106,7 @@ if (history.length > 1) {
             .filter(([, v]) => v !== 0)
             .map(([k, v]) => `${k}+${v}`)
             .join(' ');
-        console.log(`  ${h.updated}  ${pad(h.verdict, 5)}${pad(h.script ?? '?', 16)}${String(h.ticks).padStart(6)} ticks  ${xp}`);
+        const rate = h.xpPerTick ? `${h.xpPerTick.toFixed(1)} xp/tick` : '';
+        console.log(`  ${h.updated}  ${pad(h.verdict, 5)}${pad(h.script ?? '?', 14)}${pad(h.server ?? '?', 26)}${String(h.ticks).padStart(5)} ticks  ${pad(rate, 14)}${xp}`);
     }
 }

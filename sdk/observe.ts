@@ -262,7 +262,7 @@ export type BotStatus = {
     levels: Record<string, number>;
     xp: Record<string, number>;
     pos: [number, number] | null;
-    hiscores: { playtime: string | null; overallXp: number | null; readAt: string | null; error?: string } | null;
+    hiscores: { playtime: string | null; overallLevel: number | null; overallRank: number | null; readAt: string | null; error?: string } | null;
     lastBatch: {
         script: string | null;
         verdict: 'PASS' | 'FAIL';
@@ -273,7 +273,15 @@ export type BotStatus = {
         xpGained: Record<string, number>;
         tracePath: string | null;
     };
-    history: Array<{ updated: string; verdict: 'PASS' | 'FAIL'; script: string | null; ticks: number; xpGained: Record<string, number> }>;
+    history: Array<{
+        updated: string;
+        verdict: 'PASS' | 'FAIL';
+        script: string | null;
+        server: string;
+        ticks: number;
+        xpPerTick: number;
+        xpGained: Record<string, number>;
+    }>;
     anomalies: string[];
 };
 
@@ -299,18 +307,29 @@ async function readHiscores(server: string, botName: string): Promise<BotStatus[
     const url = `https://${server}/hiscores/player/${encodeURIComponent(botName)}?profile=main`;
     try {
         const res = await fetch(url, { signal: AbortSignal.timeout(8000) });
-        if (!res.ok) return { playtime: null, overallXp: null, readAt: new Date().toISOString(), error: `HTTP ${res.status}` };
+        if (!res.ok)
+            return { playtime: null, overallLevel: null, overallRank: null, readAt: new Date().toISOString(), error: `HTTP ${res.status}` };
         const html = await res.text();
         const text = html.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ');
-        const overall = /Overall\s+([0-9,]+)/.exec(text);
+        // The player page row is: Overall | <rank> | <level> | <playtime>. There is no XP
+        // column — hiscores.ts renders rank, level, playtime only. Rank is the leaderboard
+        // position under ORDER BY level DESC, playtime ASC.
+        const overall = /Overall\s+([0-9,]+|-)\s+([0-9,]+)/.exec(text);
         const playtime = /([0-9]+m [0-9]+s|[0-9]+s)/.exec(text);
         return {
             playtime: playtime?.[1] ?? null,
-            overallXp: overall?.[1] ? Number(overall[1].replace(/,/g, '')) : null,
+            overallRank: overall?.[1] && overall[1] !== '-' ? Number(overall[1].replace(/,/g, '')) : null,
+            overallLevel: overall?.[2] ? Number(overall[2].replace(/,/g, '')) : null,
             readAt: new Date().toISOString(),
         };
     } catch (err) {
-        return { playtime: null, overallXp: null, readAt: new Date().toISOString(), error: String((err as Error)?.message ?? err) };
+        return {
+            playtime: null,
+            overallLevel: null,
+            overallRank: null,
+            readAt: new Date().toISOString(),
+            error: String((err as Error)?.message ?? err),
+        };
     }
 }
 
@@ -333,22 +352,30 @@ export async function writeStatus(opts: {
     const levels: Record<string, number> = {};
     const xp: Record<string, number> = {};
     for (const s of state?.skills ?? []) {
-        if (s.experience > 0) {
-            levels[s.name] = s.baseLevel;
-            xp[s.name] = s.experience;
-        }
+        // Unused client skill slots surface as Stat18/Stat19; the hiscores "Overall" level
+        // is the sum of real skills, so including them would always overcount by 2.
+        if (/^Stat\d+$/i.test(s.name)) continue;
+        if (s.baseLevel > 0) levels[s.name] = s.baseLevel;
+        if (s.experience > 0) xp[s.name] = s.experience;
     }
 
     const hiscores = await readHiscores(server, botName);
 
     // Anomaly rules are falsifiable checks, not vibes: each names the fact that sets it.
     const anomalies: string[] = [];
-    const priorTicks = (previous?.history ?? []).map(h => h.ticks).filter(t => t > 0).sort((a, b) => a - b);
-    const medianTicks = priorTicks.length ? (priorTicks[Math.floor(priorTicks.length / 2)] ?? null) : null;
     const xpTick = tally.ticks > 0 ? Object.values(tally.xpGained).reduce((a, b) => a + b, 0) / tally.ticks : 0;
     if (Object.values(tally.xpGained).every(v => v <= 0)) anomalies.push('no xp delta in batch');
     if (tally.actions > 0 && tally.failedActions === tally.actions) anomalies.push('every action failed (dispatch never applied)');
-    if (medianTicks !== null && medianTicks !== undefined && tally.ticks > 0 && tally.ticks < medianTicks * 0.5) anomalies.push('batch shorter than half the trailing median tick count');
+    // Rate regression, compared only against runs on the same server with the same script:
+    // a 20s local-world batch and a 120s community batch are not comparable runs.
+    const comparable = (previous?.history ?? [])
+        .filter(h => h.server === (server || 'localhost') && h.script === script && h.ticks > 0)
+        .map(h => h.xpPerTick)
+        .sort((a, b) => a - b);
+    if (comparable.length >= 2 && xpTick > 0) {
+        const median = comparable[Math.floor(comparable.length / 2)] ?? 0;
+        if (median > 0 && xpTick < median * 0.5) anomalies.push(`xp/tick below half the trailing median (${xpTick.toFixed(1)} vs ${median.toFixed(1)})`);
+    }
     if (previous?.hiscores?.playtime && hiscores?.playtime) {
         const seconds = (s: string) => {
             const m = /(?:(\d+)m )?(\d+)s/.exec(s);
@@ -377,7 +404,18 @@ export async function writeStatus(opts: {
             xpGained: tally.xpGained,
             tracePath: tally.tracePath,
         },
-        history: [...(previous?.history ?? []), { updated: new Date().toISOString(), verdict, script, ticks: tally.ticks, xpGained: tally.xpGained }].slice(-HISTORY_LIMIT),
+        history: [
+            ...(previous?.history ?? []),
+            {
+                updated: new Date().toISOString(),
+                verdict,
+                script,
+                server: server || 'localhost',
+                ticks: tally.ticks,
+                xpPerTick: xpTick,
+                xpGained: tally.xpGained,
+            },
+        ].slice(-HISTORY_LIMIT),
         anomalies,
     };
 
