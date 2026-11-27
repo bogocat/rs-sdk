@@ -48,3 +48,4 @@ server/engine/data/market.sqlite*
 # Local world build artifacts (docs/LOCAL-WORLD.md)
 server/engine/public/bot/
 server/engine/logs/
+bots/*/status.json

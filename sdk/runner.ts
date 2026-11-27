@@ -3,6 +3,7 @@
 
 import { BotSDK, deriveGatewayUrl } from './index';
 import { BotActions } from './actions';
+import { createObserver, writeStatus, type ObserverHandle } from './observe';
 import { executionContext, abortable } from './execution-context';
 import { initPathfinding } from './pathfinding';
 import { formatWorldStateSummary } from './formatter';
@@ -347,9 +348,11 @@ export async function runScript(
         }
     }
 
-    // Create script context
+    // Create script context. RS_TRACE/RS_STATUS opt into the observation layer
+    // (docs/AGENT-DESIGN.md §3-4): a recording bot proxy plus a persisted status file.
+    const observe = process.env.RS_TRACE || process.env.RS_STATUS ? createObserver({ bot, sdk }) : null;
     const ctx: ScriptContext = {
-        bot,
+        bot: observe ? observe.bot : bot,
         sdk,
     };
 
@@ -488,6 +491,24 @@ export async function runScript(
                 clearTimeout(disconnectTimeout);
                 connections.delete(username);
             }
+        }
+    }
+
+    // Persist status.json before returning: the batch verdict, its effect, and any
+    // anomaly the run itself can prove. Hiscores is read here too (null on a local world).
+    if (observe && process.env.RS_STATUS) {
+        const tally = (observe as ObserverHandle).stop();
+        try {
+            await writeStatus({
+                sdk,
+                botName: process.env.BOT_USERNAME ?? 'unknown',
+                scriptPath: process.argv[1],
+                error: error ?? null,
+                durationMs: duration,
+                tally,
+            });
+        } catch (err) {
+            console.error(`[Runner] status.json write failed: ${(err as Error)?.message ?? err}`);
         }
     }
 

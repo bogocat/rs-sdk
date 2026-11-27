@@ -136,6 +136,12 @@ eval set for T2 decisions, (3) imitation corpus for T3 later on Nova — not bef
 alternating local/remote gateway, n=3). *Verify:* traces replay into the same action sequence;
 `status.json` matches the hiscores row; A/B reports chops/tick with a stated sample size.
 
+> Status 2026-11-27: recorder + status + commands shipped (`sdk/observe.ts`,
+> `scripts/status.ts`, `scripts/trace.ts`; `RS_TRACE`/`RS_STATUS`, on by default from
+> `scripts/batch.sh`). The trace check verifies chain continuity, tick costs, required
+> fields and chat-freedom — *replay against a recorded state* is still outstanding, and
+> is the honest prerequisite for scoring a policy change rather than an action budget.
+
 **M2 — bank loop.** Pick the cheapest loop that needs a bank (Draynor willows → deposit, or
 Varrock mine → smelt). *Verify:* 20+ inventory cycles unattended with zero manual intervention,
 xp/tick no worse than the drop-based baseline, bank ledger balances (deposits = chops).

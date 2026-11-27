@@ -36,6 +36,14 @@ set +a
 
 RUNS="$ROOT/runs"; mkdir -p "$RUNS"
 STAMP=$(date -u +%Y%m%dT%H%M%SZ)
+
+# Observation layer (docs/AGENT-DESIGN.md §3-4): a JSONL action trace plus
+# bots/<bot>/status.json. RS_TRACE=0 turns the trace off (status stays on).
+export RS_STATUS=1
+export RS_TRACE=${RS_TRACE:-1}
+export RS_TRACE_SESSION="$BOT-$STAMP-$(basename "$SCRIPT" .ts)"
+export RS_TRACE_TIER=${RS_TRACE_TIER:-T0}
+export RS_TRACE_ACTOR=${RS_TRACE_ACTOR:-script}
 RUNNER_LOG="$RUNS/$BOT-$STAMP-runner.log"
 SCRIPT_LOG="$RUNS/$BOT-$STAMP-script.log"
 
@@ -102,3 +110,4 @@ if [ -n "${SERVER:-}" ] && [ "$SERVER" != "localhost" ] && [ "${SERVER#localhost
 else
     echo "[batch] local world: no hiscores (SERVER=${SERVER:-<blank>})"
 fi
+[ -n "$RS_TRACE_SESSION" ] && echo "[batch] trace: $RUNS/traces/$RS_TRACE_SESSION.jsonl  (status: bun scripts/status.ts $BOT)"
