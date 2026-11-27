@@ -11,6 +11,7 @@
 // Run from server/webclient so the '#/*' import map resolves.
 
 import { fileURLToPath } from 'node:url';
+import { resolve } from 'node:path';
 
 import { OutdatedClientError } from './net/GameConnection.js';
 import { startSession, type LiteSession } from './session.js';
@@ -386,7 +387,12 @@ if (!botName) {
 }
 
 const repoRoot = fileURLToPath(new URL('../../../../', import.meta.url));
-const envPath = `${repoRoot}bots/${botName}/bot.env`;
+// rs-sdk fork patch: BOT_ENV_PATH selects an env profile (e.g. bots/<name>/bot.local.env)
+// so one bot directory can target the community server and a local world without
+// rewriting credentials between runs.
+const envPath = process.env.BOT_ENV_PATH
+    ? resolve(process.env.BOT_ENV_PATH)
+    : `${repoRoot}bots/${botName}/bot.env`;
 const env = Object.fromEntries(
     (await Bun.file(envPath).text())
         .split('\n')

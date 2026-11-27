@@ -96,3 +96,40 @@ that idle time will be charged to the next level-up. Do not leave the client up 
 **Next:** Phase 2 — fair A/B (alternating 3x at one level), then reduce ms/chop by camping a
 single tile and re-chopping respawns instead of walking between trees (7.5s/chop is mostly
 walking, not gateway latency).
+
+## 2026-11-27 — upstream merge, local world, env profiles
+
+**Upstream merged clean** (50 commits, `rs-sdk-demo.fly.dev` -> `rs-sdk.maxbittker.com`;
+upstream now maps the retired host forward itself, so old `bot.env` files keep working).
+All six fork patches survived untouched. Community character verified still on the board
+after the move (Woodcutting XP 6,000, overall 26,350, playtime 10m 22s at read time).
+
+**Local world stood up** (`docs/LOCAL-WORLD.md`, `scripts/local-world.sh`): engine on
+`:8888` at 100ms ticks, gateway loopback `:7780`, webclient bundled and copied into
+`engine/public/bot`. One blocker found and documented: `bun run build` needs
+`BUILD_VERIFY=false` (upstream CI does the same) or it fails on `.loc checksum mismatch`.
+
+**Fresh-account bootstrap:** a new character spawns on Tutorial Island, where `chopTree`
+cannot path to anything — the first attempt burned 90s on "I can't reach that!" and zero
+XP. `bots/bogocat/bootstrap.ts` now does `skipTutorial()` + wait-for-teleport + logout.
+Verified: lands Lumbridge `(3222,3222)` with the full tutorial kit.
+
+**Speed, same script, same box**
+
+| arm | ms/chop | chops/hr | notes |
+|---|---|---|---|
+| local world @100ms tick | 952–1157 | 3,030–3,210 | 15s and 90s batches, n=3 |
+| community, local gateway | ~7,532 | ~445 | Oct 22, n=1 |
+| community, remote gateway | ~8,730 | ~202 | Oct 22, n=1 |
+
+These are not a controlled A/B (different tickrates and worlds) — they are the reason to
+iterate locally, not a gateway comparison. The tickrate alone accounts for most of it:
+100ms vs 300ms is 3x, and ms/chop scales with tick count (~10 ticks/chop).
+
+**Env profiles:** `BOT_ENV_PATH` (fork patch) lets one bot directory target both worlds:
+`bots/bogocat/bot.env` (community, canonical character) and `bot.local.env` (local). Both
+gitignored. `scripts/batch.sh` takes `RS_BOT_ENV`, exports it, and stops printing a
+community hiscores URL for a local profile.
+
+**Next:** M1 — trace recorder, `status.json`, one-screen status, then a fair A/B on the
+community server at a fixed level.

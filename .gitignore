@@ -20,6 +20,8 @@ bots/*/*
 !bots/*/*.ts
 !bots/*/*.md
 bots/*/bot.env
+# Env profiles per server (local/community). Same credentials rule: never tracked.
+bots/*/*.env
 
 # Daemon type checker temp file
 sdk/__exec_check.ts
@@ -42,3 +44,7 @@ server/engine/data/market.sqlite*
 
 # Dashboard state is live host data, not source.
 /dashboard-max/data/
+
+# Local world build artifacts (docs/LOCAL-WORLD.md)
+server/engine/public/bot/
+server/engine/logs/

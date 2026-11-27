@@ -2,6 +2,12 @@
 # Bounded batch job for an rs-sdk bot (plan v2 §1 / §5).
 #
 #   scripts/batch.sh <bot> <script.ts>
+#   RS_BOT_ENV=bots/<bot>/bot.local.env scripts/batch.sh <bot> <script.ts>
+#
+# RS_BOT_ENV selects the env profile (default bots/<bot>/bot.env). The lite client reads
+# it via BOT_ENV_PATH (fork patch) and the vars are exported for the script process, so
+# one bot directory can target the community server and the local world without
+# rewriting credentials between runs.
 #
 # Contract: the script MUST end with the in-game logout (2458). A batch that ends any
 # other way (idle / disconnected / error) is a FAILED batch: the character keeps
@@ -17,6 +23,17 @@ set -uo pipefail
 BOT=${1:?usage: batch.sh <bot> <script.ts>}
 SCRIPT=${2:?usage: batch.sh <bot> <script.ts>}
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
+ENV_FILE=${RS_BOT_ENV:-$ROOT/bots/$BOT/bot.env}
+[ -f "$ENV_FILE" ] || { echo "[batch] FAIL: env profile not found: $ENV_FILE" >&2; exit 1; }
+export BOT_ENV_PATH=$(cd "$(dirname "$ENV_FILE")" && pwd)/$(basename "$ENV_FILE")
+
+# Export the profile into this shell so the script process inherits it (sdk/runner.ts
+# short-circuits its own bot.env lookup once BOT_USERNAME+PASSWORD are set).
+set -a
+# shellcheck disable=SC1090
+. "$BOT_ENV_PATH"
+set +a
+
 RUNS="$ROOT/runs"; mkdir -p "$RUNS"
 STAMP=$(date -u +%Y%m%dT%H%M%SZ)
 RUNNER_LOG="$RUNS/$BOT-$STAMP-runner.log"
@@ -79,5 +96,9 @@ fi
 # runner exits 1 on a clean logout: only reason 'stopped' exits 0 (runner.ts:445)
 [ "$RUNNER_RC" -eq 1 ] || echo "[batch] WARN: expected runner rc=1 on logged-out, got $RUNNER_RC"
 
-echo "[batch] PASS $BOT $SCRIPT"
-echo "[batch] hiscores: https://rs-sdk-demo.fly.dev/hiscores/player/$BOT?profile=main"
+echo "[batch] PASS $BOT $SCRIPT (profile: $(basename "$ENV_FILE"))"
+if [ -n "${SERVER:-}" ] && [ "$SERVER" != "localhost" ] && [ "${SERVER#localhost:}" = "$SERVER" ]; then
+    echo "[batch] hiscores: https://$SERVER/hiscores/player/$BOT?profile=main"
+else
+    echo "[batch] local world: no hiscores (SERVER=${SERVER:-<blank>})"
+fi
