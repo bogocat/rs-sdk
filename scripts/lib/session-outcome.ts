@@ -78,6 +78,13 @@ export type TaskRecord = {
     fails: number;
     /** Consecutive no-progress sessions. Reset by PASS *and* by ABORTED (progress is progress). */
     consecutiveFails: number;
+    /**
+     * Consecutive degenerate sessions (progressed, but below the task's rate floor). A flag,
+     * not a block: whether a slow-but-working task should be retired is a policy question
+     * (docs/ACCOUNT-PROGRESSION.md §3), so the supervisor warns and leaves the call to the
+     * operator. Reset by anything that is not degenerate.
+     */
+    consecutiveDegenerate: number;
     /** One sample per session that spent ticks — not PASS only. */
     xpPerTick: number[];
     levelsGained: number;
@@ -136,7 +143,10 @@ export const LEDGER_SESSION_LIMIT = 50;
 export const DEFAULT_MIN_XP_PER_TICK = 1.0;
 
 export function resolveRateFloor(task: TaskLike, plan?: { default_min_xp_per_tick?: number }): number {
-    const env = Number(process.env.SUPERVISE_MIN_XP_PER_TICK);
+    // `Number('')` is 0, so an empty or unset env var must be treated as absent rather than as
+    // a floor of zero (which would silently switch the degenerate arm off).
+    const raw = process.env.SUPERVISE_MIN_XP_PER_TICK;
+    const env = raw === undefined || raw.trim() === '' ? undefined : Number(raw);
     const candidates = [task.min_xp_per_tick, plan?.default_min_xp_per_tick, Number.isFinite(env) ? env : undefined];
     for (const c of candidates) if (typeof c === 'number' && Number.isFinite(c)) return c;
     return DEFAULT_MIN_XP_PER_TICK;
@@ -163,6 +173,9 @@ export function resolveRateFloor(task: TaskLike, plan?: { default_min_xp_per_tic
 //   error        ~7 files  everything else, including quest-step failures
 //                          ("hopper did not mill: …", "quest not complete (stage 3)") and
 //                          crashes ("TypeError: …"). Not forced into a category.
+//
+// `hp` is first on purpose: a message that mentions HP is a session that stopped on health,
+// whatever else it also names ("no reachable tree … (hp 3/10)" is still an HP abort).
 // ---------------------------------------------------------------------------
 const ABORT_TABLE: Array<{ reason: AbortReason; test: RegExp }> = [
     { reason: 'hp', test: /\bhp \d+\/\d+\b|\bdied\b|\bdeath\b/i },
@@ -268,10 +281,12 @@ export function normalizeLedger(ledger: Ledger): Ledger {
             attempts: rec.attempts ?? 0,
             passes: rec.passes ?? 0,
             aborts: rec.aborts ?? 0,
-            // A pre-#1 record only tracked consecutive failures; that is the only
-            // no-progress evidence it has, so it seeds the new counter and nothing else.
+            // A pre-#1 record never counted no-progress sessions separately: its
+            // `consecutiveFails` is the only trace of them, and inventing a `fails` number
+            // from it would overstate it, so it starts at 0 and `--rebuild` restores the truth.
             fails: rec.fails ?? 0,
             consecutiveFails: rec.consecutiveFails ?? 0,
+            consecutiveDegenerate: rec.consecutiveDegenerate ?? 0,
             xpPerTick: Array.isArray(rec.xpPerTick) ? rec.xpPerTick : [],
             levelsGained: rec.levelsGained ?? 0,
             blocked: rec.blocked ?? false,
@@ -338,6 +353,7 @@ function newTaskRecord(): TaskRecord {
         aborts: 0,
         fails: 0,
         consecutiveFails: 0,
+        consecutiveDegenerate: 0,
         xpPerTick: [],
         levelsGained: 0,
         blocked: false,
@@ -369,6 +385,7 @@ export function applyOutcome(ledger: Ledger, task: TaskLike, outcome: Outcome, l
         rec.consecutiveFails++;
         rec.lastError = outcome.error;
     }
+    rec.consecutiveDegenerate = outcome.degenerate ? rec.consecutiveDegenerate + 1 : 0;
     rec.last = { verdict: outcome.verdict, aborted: outcome.aborted, degenerate: outcome.degenerate };
     ledger.tasks[task.id] = rec;
 
@@ -423,6 +440,14 @@ export type RunStatus = {
     startLevels?: Record<string, number> | null;
 };
 
+/**
+ * How long after a run ends its session is recorded. The supervisor writes the ledger entry
+ * immediately, so the gap is seconds; the window exists so a session whose own run file is
+ * gone cannot be re-derived from an unrelated older run of the same program (runs/ holds many
+ * runs that belong to no ledger entry).
+ */
+export const MAX_RUN_MATCH_LAG_MS = 180_000;
+
 export function matchSessionsToRuns(
     sessions: Array<{ at: string; program: string }>,
     runs: RunStatus[]
@@ -437,6 +462,7 @@ export function matchSessionsToRuns(
             if ((run.status.lastBatch?.script ?? '') !== s.program) continue;
             const ms = Date.parse(run.updated);
             if (!Number.isFinite(ms) || !Number.isFinite(atMs) || ms > atMs) continue;
+            if (atMs - ms > MAX_RUN_MATCH_LAG_MS) continue;
             if (ms > bestMs) {
                 best = run;
                 bestMs = ms;
@@ -497,9 +523,19 @@ export function rebuildLedger(opts: {
         const task = byId.get(s.task) ?? { id: s.task, program: s.program, priority: 'train' as TaskPriority };
         if (!run) {
             unmatched.push({ at: s.at, task: s.task, program: s.program });
-            // Keep the record as it stands: rewriting a session we cannot re-derive would be
-            // inventing evidence. It is reported instead.
+            // Keep the session and its record as recorded: re-deriving a session whose run file
+            // is gone would be inventing evidence. It is still counted in the totals, or the
+            // ledger would disagree with itself (totals.sessions < sessions.length, xp/ticks
+            // understated) and every reader of totals - status.ts, cost.ts, the playtime budget -
+            // would report the wrong number.
             rebuilt.sessions.push(s);
+            rebuilt.totals.sessions++;
+            if (s.verdict === 'PASS') rebuilt.totals.passes++;
+            else if (s.verdict === 'ABORTED') rebuilt.totals.aborts++;
+            else rebuilt.totals.fails++;
+            rebuilt.totals.ticks += s.ticks;
+            rebuilt.totals.xp += s.xp;
+            rebuilt.totals.levelsGained += s.levelsGained;
             continue;
         }
         const outcome = computeOutcome({ task, status: run.status, batchRc: run.status.lastBatch.verdict === 'PASS' ? 0 : 1, plan: opts.plan });
@@ -528,6 +564,7 @@ export function rebuildLedger(opts: {
                 rec.consecutiveFails++;
                 rec.lastError = outcome.error;
             }
+            rec.consecutiveDegenerate = outcome.degenerate ? rec.consecutiveDegenerate + 1 : 0;
             rec.last = { verdict: outcome.verdict, aborted: outcome.aborted, degenerate: outcome.degenerate };
             rebuilt.tasks[task.id] = rec;
         }

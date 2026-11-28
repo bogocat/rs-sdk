@@ -278,8 +278,10 @@ N=2 costs ~3% of the rate and N=6 costs ~10%.
   from the ledger.
 - `scripts/watch.sh` for live actions; `bun scripts/trace.ts` for per-run integrity.
 - Escalate to operator when: 3 consecutive **no-progress** sessions on one task; no level
-  gained in 3 sessions; playtime accrued with no xp; hiscores row does not move after a PASS;
-  a task is degenerate (progressed but below its rate floor) three sessions running. Channel:
+  gained in 3 sessions; playtime accrued with no xp; hiscores row does not move after a PASS.
+  A task that is degenerate (progressed but below its rate floor) three sessions running is a
+  **warning**, not a block — retiring a slow-but-working task is a rate-policy decision (§3),
+  and blocking it would hide it from the measurement that answers the question. Channel:
   Telegram DM (the bot stays for DMs) or a home-portal tile once there is something worth
   watching.
 - The community character's discipline is also *etiquette*: one account, batched, no

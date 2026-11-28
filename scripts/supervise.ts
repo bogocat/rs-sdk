@@ -226,12 +226,6 @@ async function runBatch(bot: string, task: Task, profilePath: string): Promise<{
     return { rc, statusPath: statusPath && existsSync(statusPath) ? statusPath : null, output };
 }
 
-function levelsGainedBetween(before: StatusFile | null, after: StatusFile | null): number {
-    const levelsBefore = before?.levels ?? {};
-    const levelsAfter = after?.levels ?? {};
-    return Object.entries(levelsAfter).reduce((n, [skill, lvl]) => n + Math.max(0, lvl - (levelsBefore[skill] ?? lvl)), 0);
-}
-
 /**
  * Levels the session started with, read from the trace's first record: the observer takes a
  * state digest before the first action, so this cannot be stale (see levelsGained).
@@ -404,7 +398,19 @@ async function main() {
             log(describe(task, outcome, levelsThisSession));
             if (levelsBasis === 'status') log('  note: no trace, so the level delta is measured against the last recorded status (it may include unrecorded runs)');
             if (outcome.verdict === 'FAIL' || outcome.verdict === 'ERROR') log(`  reason: ${outcome.error}`);
-            if (outcome.degenerate) log(`  degenerate: ${outcome.xpPerTick.toFixed(2)} xp/tick is below the ${outcome.floor} floor - progress, but not a session worth repeating`);
+            if (outcome.degenerate) {
+                log(`  degenerate: ${outcome.xpPerTick.toFixed(2)} xp/tick is below the ${outcome.floor} floor - progress, but not a session worth repeating`);
+                if (record.consecutiveDegenerate >= 3) {
+                    // A warning, not a block: whether a slow-but-working task is worth its ticks
+                    // is a rate-policy question (§3), and blocking on it would hide the task from
+                    // the very measurement that answers it.
+                    log(
+                        `  WARN ${task.id}: ${record.consecutiveDegenerate} degenerate sessions in a row ` +
+                            `(${median(record.xpPerTick).toFixed(2)} xp/tick median vs a ${outcome.floor} floor) - ` +
+                            `lower the floor, fix the program, or drop the task`
+                    );
+                }
+            }
 
             if (shouldBlock(record)) {
                 record.blocked = true;

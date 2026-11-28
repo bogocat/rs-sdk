@@ -243,6 +243,25 @@ describe('ledger accounting', () => {
         expect(ledger.totals.aborts).toBe(3);
     });
 
+    test('degenerate sessions are counted as a streak but do not block', () => {
+        const degenerate = () =>
+            computeOutcome({
+                task: TRAIN,
+                batchRc: 0,
+                status: status({ verdict: 'PASS', ticks: 640, xpGained: { Attack: 265 } }),
+            });
+        const ledger = emptyLedger('t');
+        let rec = applyOutcome(ledger, TRAIN, degenerate(), 0);
+        applyOutcome(ledger, TRAIN, degenerate(), 0);
+        rec = applyOutcome(ledger, TRAIN, degenerate(), 0);
+        expect(rec.consecutiveDegenerate).toBe(3);
+        expect(rec.consecutiveFails).toBe(0);
+        expect(shouldBlock(rec)).toBe(false); // a flag, not a block
+        // ... and anything that is not degenerate resets the streak.
+        rec = applyOutcome(ledger, TRAIN, hpAbort(), 2);
+        expect(rec.consecutiveDegenerate).toBe(0);
+    });
+
     test('a productive abort between stalls resets the no-progress streak', () => {
         const ledger = emptyLedger('t');
         applyOutcome(ledger, TRAIN, stall(), 0);
@@ -397,6 +416,25 @@ describe('rebuild from per-run status files', () => {
         const { ledger: rebuilt, unmatched } = rebuildLedger({ ledger: legacyLedger(), tasks: [TRAIN, REPAIR], runs: [] });
         expect(unmatched).toHaveLength(2);
         expect(rebuilt.sessions.map(s => s.verdict)).toEqual(['PASS', 'FAIL']); // kept as recorded
+    });
+
+    test('the matched session is counted in the totals too (the ledger must not disagree with itself)', () => {
+        const { ledger: rebuilt } = rebuildLedger({ ledger: legacyLedger(), tasks: [TRAIN, REPAIR], runs: [] });
+        expect(rebuilt.totals.sessions).toBe(rebuilt.sessions.length);
+        expect(rebuilt.totals.xp).toBe(34125);
+        expect(rebuilt.totals.ticks).toBe(496);
+        expect(rebuilt.totals.passes).toBe(1);
+        expect(rebuilt.totals.fails).toBe(1);
+    });
+
+    test('a run far older than the session is not used to re-derive it', () => {
+        // The session's own run file is gone; a same-program run from 10 minutes earlier is not
+        // a substitute (runs/ holds plenty of runs that belong to no ledger entry).
+        const matched = matchSessionsToRuns(
+            [{ at: '2026-11-28T04:00:00.000Z', program: 'chopburn.ts' }],
+            [{ path: 'a', updated: '2026-11-28T03:50:00.000Z', status: status({ script: 'chopburn.ts' }) }]
+        );
+        expect(matched).toEqual([null]);
     });
 
     test('matching is per-script and never uses a run from the future', () => {
