@@ -1,3 +1,5 @@
+declare const process: { env: Record<string, string | undefined> };
+
 import type { BotActions } from '../../sdk/actions';
 import type { BotSDK } from '../../sdk/index';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs';
@@ -134,6 +136,106 @@ export async function clearUi(bot: BotActions, sdk: BotSDK, maxClicks = 12): Pro
         }
         return;
     }
+}
+
+/**
+ * Dialog intent scoring. Quest NPCs offer branches where the wrong choice is a dead end -
+ * talking to Father Urhney and picking "Well, that's friendly" yields no amulet and closes the
+ * conversation. Prefer options that move a quest forward and avoid the dismissive ones, then
+ * re-talk if the expected result did not materialise.
+ */
+const POSITIVE_OPTION =
+    /\b(yes|yeah|ok|okay|sure|please|i'll|i will|help|what|why|who|how|tell|really|ghost|skull|amulet|job|quest|need|want|accept|agree|can i|do you)\b/i;
+const NEGATIVE_OPTION = /\b(no[,.!]?$|nothing|goodbye|bye|rudely|friendly|don't care|not interested|later)\b/i;
+
+export function scoreOption(text: string, prefer?: RegExp): number {
+    let score = 0;
+    if (prefer && prefer.test(text)) score += 10;
+    if (POSITIVE_OPTION.test(text)) score += 2;
+    if (NEGATIVE_OPTION.test(text)) score -= 3;
+    // Quest responses are usually the long, specific ones; jokes are short. Father Urhney's
+    // real answer ("I've been sent by Father Aereck about a ghost") is ~10x longer than
+    // "I've come to repossess your house", which otherwise scores just as high.
+    score += Math.min(4, Math.floor(text.length / 25));
+    return score;
+}
+
+/**
+ * Talk to an NPC until `want()` is satisfied, re-opening the conversation as needed and
+ * picking the highest-scoring option each page. This is what turns "the NPC talked" into
+ * "the NPC gave me the thing".
+ */
+/**
+ * Wait for an NPC to appear in the published state. Walk-arrival and NPC visibility are not
+ * synchronous: a bot that walks to a house and immediately looks for the occupant sees
+ * nothing for a tick or two (observed with Father Urhney), which reads as "NPC missing".
+ */
+export async function waitForNpc(sdk: BotSDK, npc: RegExp, maxTicks = 12): Promise<ReturnType<BotSDK['findNearbyNpc']>> {
+    for (let i = 0; i < maxTicks; i++) {
+        const found = sdk.findNearbyNpc(npc, { reachable: true }) ?? sdk.findNearbyNpc(npc);
+        if (found) return found;
+        await sdk.waitForTicks(1).catch(() => {});
+    }
+    return null;
+}
+
+export async function talkUntil(
+    bot: BotActions,
+    sdk: BotSDK,
+    npc: RegExp,
+    want: () => boolean,
+    opts: { maxTries?: number; maxPages?: number; prefer?: RegExp } = {}
+): Promise<{ ok: boolean; tries: number; texts: string[] }> {
+    const { maxTries = 4, maxPages = 16, prefer } = opts;
+    const texts: string[] = [];
+    for (let attempt = 0; attempt < maxTries; attempt++) {
+        if (want()) return { ok: true, tries: attempt, texts };
+        await clearUi(bot, sdk);
+        // Open the dialog, retrying the interaction: a click issued immediately after a walk
+        // (or on the tick a previous dialog closed) is silently rejected, which reads as
+        // "the NPC has nothing to say". Observed with both Aereck and Urhney.
+        let opened = false;
+        for (let open = 0; open < 3 && !opened; open++) {
+            const target = await waitForNpc(sdk, npc);
+            if (!target) return { ok: false, tries: attempt, texts };
+            const talkOpt = (target.optionsWithIndex ?? []).find(o => /talk/i.test(o.text));
+            const res = await bot
+                .interactNpc(target, talkOpt?.opIndex ?? 1)
+                .catch((e: Error) => ({ success: false, message: e.message }));
+            if (!res.success) {
+                await sdk.waitForTicks(2).catch(() => {});
+                continue;
+            }
+            opened = await sdk.waitForCondition((s: any) => !!s?.dialog?.isOpen, 5000).then(
+                () => true,
+                () => false
+            );
+            if (!opened) await sdk.waitForTicks(2).catch(() => {});
+        }
+        if (!opened) return { ok: want(), tries: attempt, texts };
+
+        for (let page = 0; page < maxPages; page++) {
+            const st = sdk.getState();
+            if (!st?.dialog?.isOpen) break;
+            const options = st.dialog.options ?? [];
+            if (process.env.QUEST_DEBUG) {
+                console.log(`[dialog] page ${page} open=${st.dialog.isOpen} waiting=${(st.dialog as any).isWaiting} options=${JSON.stringify(options.map(o => o.text))}`);
+            }
+            if (options.length === 0) {
+                await sdk.sendClickDialog(0).catch(() => {});
+            } else {
+                const ranked = [...options].sort((a, b) => scoreOption(b.text, prefer) - scoreOption(a.text, prefer));
+                if (process.env.QUEST_DEBUG) {
+                    console.log(`[dialog] ranked ${JSON.stringify(ranked.map(o => [o.text, scoreOption(o.text, prefer)]))} prefer=${prefer}`);
+                }
+                const pick = ranked[0]!;
+                texts.push(pick.text);
+                await sdk.sendClickDialog(pick.index).catch(() => {});
+            }
+            await sdk.waitForTicks(1).catch(() => {});
+        }
+    }
+    return { ok: want(), tries: maxTries, texts };
 }
 
 /** Click a dialog option matching `pattern` (falls back to the first option). */

@@ -470,3 +470,38 @@ retrieves the dropped items. Needs `Protect Item` (Prayer 25) on the hero, run e
 and a teleport unlock for the runner, and a per-area route table; only possible on the local
 fleet (the community server is one account), and death drops are visible to others only after
 a delay. Written into `docs/COLLABORATION.md`, not scheduled.
+
+## 2026-11-28 (cont.) — mined the unmerged PR queue; four cherry-picks applied
+
+Asked whether there were unmerged user submissions that help. Yes — a lot, and two of them
+were blockers we had worked around by hand. Survey written up in `docs/UNMERGED-PRS.md`;
+our fork was level with `upstream/main` (0 behind) at the time.
+
+**Applied** (branch `cherry/prs`, typecheck + the PR's own tests green):
+
+| PR | what it fixed |
+| --- | --- |
+| #118 (closed!) | dairy cows can be milked — `[opnpc1,cow] → @give_milk`, op1=Milk. This is the exact gap I hit with Cook's Assistant; the wiki says "dairy cow" and the live cow had no Milk option. Closed PRs are still fetchable via `git fetch upstream pull/<n>/head:pr-<n>` |
+| #117 | NPC dialog choices that only have text — the bare "Click here to continue" pages our quest dialogs kept seeing |
+| #131 | read a queued LOGOUT before a close counts as a disconnect — our recurring "session did not end via logout" false failure. Its 5 tests pass here |
+| #75 | match pack checksums to rs-sdk custom content — removes the `BUILD_VERIFY=false` hack in principle; after applying, `.loc` passes but `.obj` still mismatches on our content, so local builds keep the flag |
+
+**Highest-value remaining port: #74** — `publish quest progress and quest points in bot
+state` (+259, additive). That is precisely the gap `quest-lib.ts` works around with its own
+ledger. Marked CONFLICTING only because it predates newer main; a manual port is ~1 h.
+
+**Also worth mining:** #54 (closed) is a full progressive trainer + **Cook's Assistant**
+implementation (2.9k lines, wiki index/world scripts, a progressive API) — different shape from
+our supervisor but the best source of ideas; #14 (closed) does quest status via varps; #108 is a
+cleaner MCP-side action observer; #39 documents the intended trade API (ours already has it);
+#62 kills the Al Kharid toll-gate pathfinding trap we will hit going to Al Kharid; #42 adds the
+XP column the board lacks; #79 lets servers disable the level-up interface that eats our action
+queues; #127/#132 put ground items (and fires/stumps/doors) in the world feed, which the
+recovery-runner idea needs.
+
+**Cook's Assistant progress after the milk fix:** stages 1–3 verified (accept, milk, egg at the
+newly scouted (3230,3295) field). Blocked now on the **wheat/grain step**: the wheat field is at
+(3205-3230, 3340-3355) and its north edge is the **Demon Slayer stone circle** (Delrith + a
+dozen dark wizards), and no `Hopper`/`Windmill`/`Flour bin` loc exists anywhere in
+(3150-3245, 3290-3370). The mill is elsewhere on this map — the next step is to find it (or pick
+a different first hero quest entirely: Tree Gnome Village, 6 choppable logs).
