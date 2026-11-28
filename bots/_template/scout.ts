@@ -52,7 +52,10 @@ await runScript(async ({ bot, sdk }) => {
         // Let the client publish a fresh scan for this tile before reading it.
         await sdk.waitForTicks(3).catch(() => {});
         const st = sdk.getState();
-        const npcs = (st?.nearbyNpcs ?? []).map((n: any) => `${n.name}@${n.distance}`);
+        // Include the npc id: fishing spots are config-keyed (e.g. `_saltfish` vs
+        // `_freshfish`) and only some accept a net, so the id is the fact that settles
+        // "which spot is this".
+        const npcs = (st?.nearbyNpcs ?? []).map((n: any) => `${n.name}#${n.id}@${n.distance}`);
         const aggressive = (st?.nearbyNpcs ?? [])
             .filter((n: any) => /spider|goblin|wizard|imp|scorpion|skeleton|zombie|thief|dark/i.test(n.name))
             .map((n: any) => `${n.name}@${n.distance}`);

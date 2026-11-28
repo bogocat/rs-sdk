@@ -295,3 +295,38 @@ kind: `RS_STATUS=0` is the *string* "0", so the logout helper kept overwriting t
 verdict with PASS (now parsed with `envFlag`); the fleet report inherited a previous run's
 verdict (per-run `RS_STATUS_OUT`); and the food matcher counted **raw** shrimps as edible,
 so the bot reported "food: 3" while starving at 1/10 HP.
+
+## 2026-11-28 (cont.) — fishing solved, campfire cooking, combat for Hitpoints
+
+**Game version, for the record:** this is LostCity **2004scape** — RuneScape 2 as of
+**23 November 2004** (engine revision 289) with rs-sdk's bot modifications (accelerated xp,
+infinite run, no random events, a Grand Exchange the era never had). Not OSRS (2007), and
+nothing here works on Jagex's servers.
+
+**Fishing: solved.** Three separate causes, found in this order:
+1. net fishing is the NPC's own option — the content registers `[opnpc1,_saltfish]`; the
+   item-on-NPC path (`opnpcu`) only answers for the matching spot type and otherwise just
+   shows a message box, which the SDK reported as a successful dispatch;
+2. **the spot type was wrong.** Lumbridge's river spot is `0_50_50_freshfish` (lure/bait,
+   needs Fishing 20) and refuses a net. Config names encode the map region as
+   `0_<x/64>_<z/64>`, so net-fishable `_saltfish` spots are elsewhere; the nearest is
+   **(3085,3230)** (Edgeville river), confirmed by the wiki's `m48_50` entry.
+3. fishing spots move (`timer=1`, wanderrange 20), so roughly half of the clicks are
+   discarded server-side ("Server discarded the interaction ... mid-action"). Retrying the
+   interaction is the fix: 6 shrimps in one session.
+
+**Cooking: campfire instead of the kitchen.** The Lumbridge castle range was not reachable
+from the courtyard, which stranded every caught shrimp. A log + the tinderbox every account
+carries is enough: `burnLogs`, then cook on the resulting `fire` loc
+(`[oplocu,_cooking_fire]`). Verified 3 shrimps cooked; the fire expires mid-batch, so the
+loop needs a relight step.
+
+**Combat: Hitpoints is the ratchet.** `combat.ts` kills rats/goblins/men and rotates the
+combat style, so Attack/Strength/Defence/Hitpoints all level (each worth +1 on this board).
+One 60 s session: **Hitpoints 10 → 17**, 8 kills, 5,168 combat xp, 8.2 xp/tick. A second
+session took a fresh account to 21 max HP. That is the durable fix for the HP ceiling: more
+max HP per session instead of more shrimps per session.
+
+**Still the wall:** food *quantity*. With 3 cooked shrimps a 21-HP bot eats through them
+mid-fight and dies anyway (observed twice). Needs a stock target of ~10 before long sessions,
+plus the safer `(3095,3260)` spot as the default training ground.

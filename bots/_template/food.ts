@@ -18,7 +18,18 @@ import { runScript } from '../../sdk/runner';
 
 const FOOD_TARGET = Number(process.env.FOOD_TARGET ?? 6);
 const RAWS_PER_PASS = Number(process.env.RAWS_PER_PASS ?? 6);
-const RIVER = { x: 3239, z: 3242 };
+// Net-fishable spots are `_saltfish` (shrimp/sardine); Lumbridge's river spot is
+// `0_50_50_freshfish` (lure/bait for trout), which silently refuses a net. The config
+// names encode the region as 0_<x/64>_<z/64>, so net spots near Lumbridge live at
+// 0_48_50 ~ (3072,3200). Candidates are tried in order and the game's own message says
+// whether the spot is wrong ("nothing suitable for catching with a net here") or the
+// equipment/level is ("You need at least 20 Fishing to lure these fish").
+const SPOT_CANDIDATES = (process.env.FISH_SPOTS ?? '3072,3200;3080,3190;3072,3210;3239,3242')
+    .split(';')
+    .map(pair => {
+        const [x, z] = pair.split(',').map(Number);
+        return { x: x!, z: z! };
+    });
 const KITCHEN = { x: 3210, z: 3216 };
 
 const cooked = (sdk: any) =>
@@ -56,24 +67,56 @@ await runScript(async ({ bot, sdk }) => {
         console.log(`[food] dropped ${junk.name}`);
     }
 
-    // --- fish -------------------------------------------------------------------------
-    const walk = await bot.walkTo(RIVER.x, RIVER.z, 6, { timeout: 60_000 });
-    if (!walk.success) throw new Error(`cannot reach the river (${RIVER.x},${RIVER.z}): ${walk.message}`);
+    // Keep one log for the campfire BEFORE travelling: the fishing spot at the river has
+    // no reachable trees, and a fire is the fallback cooking surface when the kitchen range
+    // is not reachable.
+    const hasLog = () => (sdk.getState()?.inventory ?? []).some((i: any) => /^logs$/i.test(i.name));
+    for (let tries = 0; tries < 3 && !hasLog(); tries++) {
+        const tree = sdk.findNearbyLoc(/^tree$/i, { reachable: true });
+        if (!tree) break;
+        await bot.chopTree(tree).catch(() => {});
+    }
+    if (hasLog()) console.log('[food] carrying a log for the campfire');
 
-    for (let pass = 0; pass < 6 && raws(sdk) < RAWS_PER_PASS && cooked(sdk) < FOOD_TARGET; pass++) {
+    // --- fish -------------------------------------------------------------------------
+    let atSpot = false;
+    for (const spot of SPOT_CANDIDATES) {
+        const st = sdk.getState();
+        if (st?.player?.lifeId !== lifeId0) throw new Error('died while travelling to a fishing spot');
+        const move = await bot.walkTo(spot.x, spot.z, 6, { timeout: 60_000 }).catch(() => ({ success: false, message: 'walk failed' }));
+        if (!move.success) {
+            console.log(`[food] spot (${spot.x},${spot.z}) unreachable: ${move.message}`);
+            continue;
+        }
+        if ((sdk.getState()?.nearbyNpcs ?? []).some((n: any) => /fishing spot/i.test(n.name))) {
+            console.log(`[food] at fishing spot area (${spot.x},${spot.z})`);
+            atSpot = true;
+            break;
+        }
+        console.log(`[food] no fishing spot visible at (${spot.x},${spot.z})`);
+    }
+    if (!atSpot) throw new Error('no fishing spot reachable at any candidate location');
+
+    for (let pass = 0; pass < Number(process.env.FISH_ATTEMPTS ?? 20) && raws(sdk) < RAWS_PER_PASS && cooked(sdk) < FOOD_TARGET; pass++) {
         const st = sdk.getState();
         if (st?.player?.lifeId !== lifeId0) throw new Error('died while fishing');
         const spot = (st?.nearbyNpcs ?? []).find((n: any) => /fishing spot/i.test(n.name));
         if (!spot) {
-            const move = await bot.walkTo(RIVER.x, RIVER.z, 8, { timeout: 30_000 }).catch(() => null);
+            const here = SPOT_CANDIDATES.find(c => c) ?? { x: 3072, z: 3200 };
+            const move = await bot.walkTo(here.x, here.z, 8, { timeout: 30_000 }).catch(() => null);
             if (!move?.success) throw new Error('no fishing spot within reach');
             continue;
         }
         summary.attempts++;
         const before = raws(sdk);
-        // A level-up or a shop dialog blocks item-on-npc use.
+        // A level-up or a shop dialog blocks the interaction.
         await bot.dismissBlockingUI().catch(() => {});
-        const res = await bot.useItemOnNpc(net.name, spot).catch((e: Error) => ({ success: false, message: e.message }));
+        // Plain NPC option "Fish" (opnpc1): the content scripts register the catch on
+        // `[opnpc1,_saltfish]` / `[opnpc1,_freshfish]`. Item-on-npc (opnpcu) only works on
+        // the *right* spot type and answers with a message box otherwise - which is why the
+        // first version dispatched happily and caught nothing.
+        const opIndex = (spot.optionsWithIndex ?? []).find((o: any) => /^fish$/i.test(o.text))?.opIndex ?? 1;
+        const res = await bot.interactNpc(spot, opIndex).catch((e: Error) => ({ success: false, message: e.message }));
         if (!res.success) {
             console.log(`[food] fish attempt failed: ${res.message}`);
             await sdk.waitForTicks(3).catch(() => {});
@@ -83,9 +126,16 @@ await runScript(async ({ bot, sdk }) => {
         await sdk.waitForCondition((s: any) => {
             const n = (s?.inventory ?? []).filter((i: any) => /^raw /i.test(i.name)).reduce((a: number, i: any) => a + i.count, 0);
             return n > before;
-        }, 15_000).catch(() => {});
+        }, 20_000).catch(() => {});
         summary.fished = raws(sdk);
-        console.log(`[food] raws ${summary.fished}/${RAWS_PER_PASS}`);
+        if (summary.fished === before) {
+            // Say what the server said instead of failing silently: wrong spot type, missing
+            // equipment and insufficient level all answer with a game message.
+            const msgs = (sdk.getState()?.gameMessages ?? []).slice(-3).map((m: any) => m.text).join(' | ');
+            console.log(`[food] no catch (attempt ${summary.attempts}): ${msgs}`);
+        } else {
+            console.log(`[food] raws ${summary.fished}/${RAWS_PER_PASS}`);
+        }
     }
 
     if (raws(sdk) === 0 && cooked(sdk) < FOOD_TARGET) throw new Error('fished nothing - no cooking possible');
@@ -100,7 +150,29 @@ await runScript(async ({ bot, sdk }) => {
             await bot.walkTo(KITCHEN.x, KITCHEN.z, 1, { timeout: 30_000 }).catch(() => {});
             range = sdk.findNearbyLoc(/^range$/i, { reachable: true });
         }
-        if (!range) throw new Error(`no reachable range near (${KITCHEN.x},${KITCHEN.z})`);
+        // Fall back to our own campfire: the `[oplocu,_cooking_fire]` handler cooks fish on
+        // a fire exactly like a range, and a fire needs only a log plus the tinderbox every
+        // account already carries. The Lumbridge kitchen range turned out to be unreachable
+        // from the courtyard, which stranded every caught shrimp.
+        if (!range) {
+            let log = (sdk.getState()?.inventory ?? []).find((i: any) => /^logs$/i.test(i.name));
+            if (!log) {
+                // Chop one for the fire: the account carries an axe, and a single log is
+                // enough to cook a full inventory of shrimp.
+                const tree = sdk.findNearbyLoc(/^tree$/i, { reachable: true });
+                if (tree) {
+                    await bot.chopTree(tree).catch(() => {});
+                    log = (sdk.getState()?.inventory ?? []).find((i: any) => /^logs$/i.test(i.name));
+                }
+            }
+            if (!log) throw new Error('no reachable range and no logs to light a fire');
+            const lit = await bot.burnLogs(log.name).catch((e: Error) => ({ success: false, message: e.message }));
+            if (!lit.success) throw new Error(`could not light a fire: ${lit.message}`);
+            await sdk.waitForTicks(2).catch(() => {});
+            range = sdk.findNearbyLoc(/^fire$/i);
+            if (!range) throw new Error('lit a fire but cannot see it');
+            console.log('[food] cooking on a campfire');
+        }
 
         for (let pass = 0; pass < RAWS_PER_PASS && raws(sdk) > 0; pass++) {
             const raw = (sdk.getState()?.inventory ?? []).find((i: any) => /^raw /i.test(i.name));

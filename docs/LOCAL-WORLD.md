@@ -1,5 +1,11 @@
 # Local world (fast iteration loop)
 
+**Game version:** this is NOT Old School RuneScape. It is the LostCity **2004scape** emulator —
+RuneScape 2 as of **23 November 2004** (`server/engine/README.md`), engine revision 289 — with
+rs-sdk's bot-only modifications (accelerated xp curve, infinite run, no random events, and a
+Grand Exchange the original never had). Nothing here works on Jagex's servers, and OSRS
+mechanics you know from 2007+ (e.g. tool-belt, most skill reworks) do not apply.
+
 Status: working 2026-11-27. Companion: `/root/.pi/agent/handoffs/rs-bot-plan-v2.md` (§1
 "local private gateway"), `docs/AGENT-DESIGN.md` (§2 execution tiers).
 

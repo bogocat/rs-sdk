@@ -1,0 +1,60 @@
+{
+  "bot": "w20",
+  "profile": "local",
+  "sessions": 2,
+  "session_gap_s": 8,
+  "tasks": [
+    {
+      "id": "repair",
+      "program": "repair.ts",
+      "priority": "repair",
+      "preconditions": [
+        "missing_axe"
+      ],
+      "duration_ms": 120000
+    },
+    {
+      "id": "food",
+      "program": "food.ts",
+      "priority": "repair",
+      "preconditions": [
+        "no_food"
+      ],
+      "duration_ms": 300000,
+      "env": {
+        "FISH_SPOTS": "3085,3230;3090,3240",
+        "FOOD_TARGET": "5"
+      }
+    },
+    {
+      "id": "combat",
+      "program": "combat.ts",
+      "priority": "train",
+      "target": {
+        "Hitpoints": 30
+      },
+      "duration_ms": 45000,
+      "env": {
+        "HUNT_X": "3218",
+        "HUNT_Z": "3230"
+      }
+    },
+    {
+      "id": "chopburn",
+      "program": "chopburn.ts",
+      "priority": "train",
+      "preconditions": [
+        "has_axe",
+        "has_tinderbox"
+      ],
+      "target": {
+        "Firemaking": 30
+      },
+      "duration_ms": 45000,
+      "env": {
+        "CHOP_X": "3095",
+        "CHOP_Z": "3260"
+      }
+    }
+  ]
+}

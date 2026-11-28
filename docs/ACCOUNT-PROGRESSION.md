@@ -127,6 +127,8 @@ HP runs out, not when the xp budget does.
 | chop trees | 50–57 | one skill | traces, `w11`/`bogocat` |
 | **chop + burn** | **68.5–88.6** | 2 skills; 19 logs in 451 ticks → WC +11,875, FM +19,000 = **77 total levels** | `w17`, `w18`, `w11` |
 | chop + burn, contested spot | 46.9 | same program, fighting between chops | `w11` |
+| **combat** (rats/goblins, styles rotated) | 6.2–8.2 | 4 skills, and raises max HP (10 → 21 in ~2 min) | `w19`, `w20` |
+| fishing (net, shrimps) | ~1 shrimp / 4-5 ticks incl. retries | spot moves between clicks | `w20` |
 | firemaking alone, fletching, cooking | ? | M2 | — |
 | `throughput.ts` probe (walk loop) | 0 (no xp) | capacity baseline: 380 act/s at 8 bots | 8-bot run |
 
@@ -150,6 +152,9 @@ Every entry is a failure we have actually seen in the last two days, except wher
 | died, lost axe (seen: `w18`, `bogocat` local, `w02`) | `lifeId` change; `chopTree` message "You do not have an axe" | run `repair-axe`: buy at Bob's Axes (Lumbridge, ~16 gp); if no gold, `earn-gold` (sell logs / rats) — **not built yet** |
 | eaten to death by rats/spiders at Lumbridge (seen twice) | HP < 70% | eat food → retreat to a low-traffic tile → abort if still low; long run: fight back (bronze sword one-shots rats) |
 | tree felled by another bot (seen at 8 bots) | chop failure streak "felled by someone else" | spread bots across spots (`fleet.sh` does); single bot: walk to a fresh cluster |
+| fishing spot moved mid-click (seen) | "Server discarded the interaction ... mid-action" | retry until a catch lands (built into `food.ts`) |
+| wrong fishing spot type (seen) | no catch, no message | spot must be `_saltfish` for a net; Lumbridge river is `_freshfish` |
+| no cooking surface (seen) | `no reachable range` | light a campfire (log + tinderbox) and cook on it |
 | unreachable target (seen: loc 1278) | `reason: cant_reach`, no tick cost | always `findNearbyLoc(..., {reachable: true})`; treat 3 consecutive as "area exhausted" → move |
 | wedged action / silent disconnect | no state update for N ticks | `SCRIPT_TIMEOUT` bound + batch logout recovery (built today) |
 | login takeover / already logged in | login error 5 | back off ≥10 s, one login per session |
@@ -184,14 +189,22 @@ fletching (knife + logs), cooking (shrimp at a fire). *AC:* every activity in th
 a measured median from ≥3 traces, and the greedy policy picks a different activity than
 "woodcutting" at least once. This is where breadth-first first shows up as a number.
 
-**M3 — self-repair (1 day).** ◐ PARTIAL 2026-11-28. `repair.ts` is shipped and verified
+**M3 — self-repair (1 day).** ◑ WORKING 2026-11-28 (axe ✅, food ✅, quantity still short). `repair.ts` is shipped and verified
 end to end: `w18`, stripped to 3 items by a death, sold a bronze sword and wooden shield at
 the Lumbridge general store (18 gp), bought the 16 gp bronze axe and a 1 gp tinderbox from
-Bob, and verified the axe in the inventory. `buy-food` is **not** working: `food.ts`
-(net-fish → cook on the Lumbridge range) dispatches the fishing interaction, the server
-accepts it, and no fish arrives — 0 raws over 6 attempts, cause unidentified. That gap is
-now the binding constraint: a 10-HP account takes 2 damage per spider fight and has no way
-to heal, so long sessions die. Original AC:
+Bob, and verified the axe in the inventory. `food.ts` also works now, and getting there was three separate findings:
+1. net fishing is the NPC's own option (`[opnpc1,_saltfish]`), not item-on-NPC — item-on-NPC
+   only works on the matching spot type and answers with a message box otherwise;
+2. **the spot matters**: Lumbridge's river spot is `0_50_50_freshfish` (lure/bait, needs
+   Fishing 20), which silently refuses a net. Net-fishable `_saltfish` spots are keyed by map
+   region (`0_<x/64>_<z/64>`), so the nearest one is at **(3085,3230)**;
+3. fishing spots move (`timer=1`, wanderrange 20), so an interaction is often discarded — the
+   loop retries until a catch lands (6 shrimps caught in one session).
+Cooking then failed on the Lumbridge kitchen range being unreachable, and is now done on a
+**campfire**: carry a log, `burnLogs`, cook on the resulting `fire` loc (`[oplocu,_cooking_fire]`).
+Verified: 3 shrimps cooked. Still short of a stock that survives a long session.
+
+Original AC:
 
 **M4 — breadth ladder on the canonical character (2 days).** Run the greedy policy on
 `bogocat` under a daily playtime budget. *AC:* total level rises every session; hiscores
