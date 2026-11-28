@@ -73,6 +73,15 @@ await runScript(async ({ bot, sdk }) => {
         await sdk.waitForTicks(4).catch(() => null);
         const mid = sdk.getState();
         console.log('[probe] after Make X: dialogOpen=' + (mid?.dialog?.isOpen ?? false) + ' interfaceOpen=' + !!mid?.interface?.isOpen);
+        // The prompt is the point: P_COUNTDIALOG opens a numeric entry the lite client tracks
+        // (`lite/protocol/incoming.ts`), and `sendCountDialog` answers it (opcode 180).
+        const want = Number(process.env.MAKE_X_COUNT ?? 0);
+        if (want > 0) {
+            const submit = await (sdk as any).sendCountDialog(want);
+            console.log(`[probe] sendCountDialog(${want}): ` + JSON.stringify(submit));
+        } else {
+            console.log('[probe] MAKE_X_COUNT not set - the prompt stays open, which is why this looked like a dead button');
+        }
     } else if (st?.dialog?.isOpen && make10) {
         const click = await sdk.sendClickDialog(make10.index);
         console.log('[probe] clicked make-10: ' + JSON.stringify(click));
