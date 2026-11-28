@@ -406,3 +406,37 @@ deterministic *quartermaster* (reads every bot's `status.local.json`, emits a tr
 plus a T0 `supply.ts` per bot, with the LLM doing strategy only. First experiment queued:
 the axe mule (stocked bot → axeless bot, verify on the receiver), which would remove the
 "death = dead account" wall permanently.
+
+## 2026-11-28 (cont.) — members verified, old-suite review, hero quest ladder
+
+**Members: yes.** The engine upgrades the account on login when the world is members
+(`LoginServer.ts:514-518`: `nodeMembers && !account.members` → set `members = 1` when
+`autoSubscribeMembers`). Both our local world (`NODE_MEMBERS=true`) and the community server
+(`fly.toml:24`) are members worlds, so Kandarin/Ardougne/Seers/Catherby, members Karamja and
+the members quests are all open — `w19`'s first login already flipped the flag.
+
+**Old suite (`automaton-alpha`, Python, master).** pyautogui + OpenCV template triggers
+(level-up detection), cubic Bézier mouse paths (`bezier4`/`bezier3`), 1–4 px coordinate
+jitter per click, `time.sleep(random.random())` between clicks, `dropAll()` every 28 items,
+and randomised breaks — `logback(random.randint(60,300))` every 7 loops,
+`logback(random.randint(600,1800))` every 22. Worth keeping: **session-length and
+break randomness** (a fixed cadence is itself a signature) and cycle-count-triggered
+inventory dumps (we key off "inventory full" instead, which is equivalent). Now obsolete:
+Bézier paths, template matching and pixel polling — the SDK hands us exact state and
+server-authoritative actions, so there is no anti-cheat surface and no reason to fake input.
+The shape that aged best is the loop→logout discipline: their `logback` is our
+`batch.sh`+`sendClickComponent(2458)`.
+
+**Hero quest ladder is data now.** `bun scripts/quests.ts [--no-req]` parses
+`wiki/quests/*.md`, converts each reward to **levels gained at level 1** on this server's
+curve (the breadth-weighted unit), and ranks all 40 quests. Headline: **19 gate-free quests
+are worth +66 levels and 35 quest points** — enough QP for Dragon Slayer (32), the +28-level
+endgame prize. Waterfall Quest is the standout: +22 levels, 27,500 xp, **no gates at all**,
+only items (rope, 18 runes, food) and danger. Plan and per-quest item dependencies in
+`docs/HERO-QUESTS.md`; the item dependencies are exactly what the quartermaster should farm
+(worker bot buys rope/runes, fisher/cook supplies food).
+
+Gap recorded: `BotWorldState` has **no quest state** (no journal, no quest points, no
+stage) — a hero program must keep its own `bots/<bot>/quests.json` ledger and verify each
+step by effect, with the reward xp as the completion oracle. That is the same
+positive-evidence rule the rest of the stack uses.

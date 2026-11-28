@@ -1,0 +1,113 @@
+# Hero accounts: quest running (2026-11-28)
+
+## Do 2004 worlds have members areas? Yes — and our bots are already members
+
+- `server/engine/prisma/singleworld/schema.prisma:31` — `members Boolean @default(false)` on
+  the account.
+- `server/engine/src/server/login/LoginServer.ts:514-518` — on login, if the **world** is
+  members (`NODE_MEMBERS`) and the account is not, and `autoSubscribeMembers` is set, the
+  login path sets `account.members = 1` and continues. Non-members worlds reject with
+  response 9 instead.
+- Both of our worlds run members: `scripts/local-world.sh` (`NODE_MEMBERS=true`) and the
+  community server (`fly.toml:24 NODE_MEMBERS = "true"`).
+
+So Kandarin/Ardougne/Seers/Catherby, Karamja's members side, the Gnome Stronghold, and the
+members-only quests (Plague City, Waterfall, Holy Grail, Temple of Ikov, …) are all open.
+Nothing has to be unlocked — `w19`'s first login already flipped its account flag.
+
+## Why quests are worth a dedicated bot role
+
+The board scores **total level**, and a level costs ~2x the previous one. A quest reward is
+therefore worth "levels gained in an *untouched* skill", which is the cheapest level there
+is — and at 25x xp with a flattened curve, one quest can carry a skill from 1 to the mid-teens
+or twenties.
+
+`bun scripts/quests.ts [--no-req] [--json]` ranks all 40 quests with measurable rewards by
+levels gained at level 1, parsed straight from `wiki/quests/*.md` (the same docs an agent
+reads), so the ladder is reproducible rather than folklore.
+
+Best rewards, all gates included:
+
+| levels | xp | QP | quest | rewards | gates |
+| --- | --- | --- | --- | --- | --- |
+| +28 | 37,300 | 2 | Dragon Slayer | 18,650 Str, 18,650 Def | 32 QP, 33 Magic, kill Elvarg (83) |
+| +24 | 31,750 | 5 | The Grand Tree | 11,200 Agi, 18,400 Atk, 2,150 Magic | 25 Agility, kill Black Demon (172) |
+| **+22** | **27,500** | 1 | **Waterfall Quest** | 13,750 Atk, 13,750 Str | **none** |
+| +21 | 26,300 | 2 | Holy Grail | 15,300 Def, 11,000 Prayer | 20 Atk, Merlin's Crystal, Black Knight Titan |
+| +16 | 18,500 | 1 | Temple of Ikov | 10,500 Ranged, 8,000 Fletching | 42 Thieving, 40 Ranged |
+| +14 | 17,300 | 2 | Digsite | 15,300 Mining, 2,000 Herblore | 25 Thieving, 10 Agi, 10 Herblore |
+| +13 | 15,550 | 2 | Fight Arena | 12,175 Atk, 3,375 Thieving |  none |
+| +10 | 12,725 | 1 | The Knight's Sword | 12,725 Smithing | 10 Mining, ice dungeon |
+| +10 | 12,000 | 4 | Watch Tower | 12,000 Magic | 14 Magic/Herblore/15 Thieving/25 Agility |
+| +10 | 11,500 | 2 | Tree Gnome Village | 11,500 Atk | none |
+
+The **19 gate-free quests total +66 levels and 35 quest points** — that alone clears Dragon
+Slayer's 32 QP requirement, which is the endgame prize (+28 levels for two combat skills).
+
+## The hero ladder
+
+**Stage 0 — no gates, no combat** (framework tests, safe): Cook's Assistant (300 Cook),
+Sheep Shearer, Doric's Quest (1,300 Mining), Goblin Diplomacy, Witch's Potion, Imp Catcher,
+The Restless Ghost (1,125 Prayer), Monk's Friend (2,000 WC), Gertrude's Cat, Druidic Ritual
+(4 QP, needs 250 Herblore + taverley), Murder Mystery (+1 Crafting, some dialogue work).
+
+**Stage 1 — no gates, *dangerous*** (the real prizes): Waterfall (+22), Fight Arena (+13),
+Tree Gnome Village (+10), Witch's House (+6, 4 QP), Vampire Slayer (+5), Plague City (+2,
+1 QP). All of these can kill a level-3 account; each needs food and a route.
+
+**Stage 2 — light gates**: The Knight's Sword (10 Mining), Hazeel Cult, Digsite (25 Thieving
+/10 Agi/10 Herblore), Temple of Ikov (42 Thieving/40 Ranged — Thieving is one of the
+fastest skills, so this is a real target).
+
+**Stage 3 — endgame**: Dragon Slayer (32 QP, 33 Magic), The Grand Tree (25 Agility, a
+level-172 demon), Holy Grail (Merlin's Crystal first).
+
+## What a hero quest needs from the rest of the hivemind
+
+Quests are **item-gated**, not just skill-gated, which is where collaboration pays:
+
+| quest | items | who supplies them |
+| --- | --- | --- |
+| Waterfall | rope, 6x air/6x water/6x earth runes, food | worker bot buys runes/rope in a shop run; fisher/cook supplies food |
+| Witch's House | (none, but a level-53-ish fight) | combat-trained hero, food from the supply chain |
+| Knight's Sword | 2 iron bars, blurite ore (ice dungeon) | miner/smelter worker |
+| Digsite | trowel, specimen jar, panning tray, cup of tea | shop runner (digsite exam centre) |
+| Druidic Ritual | raw bear/beef/chicken/rat meat | combat/fishing worker |
+
+So the fleet split is: **heroes take bounded, verifiable quest runs; workers keep the hero in
+items.** The quartermaster from `docs/COLLABORATION.md` already reads every bot's inventory,
+which is exactly the input needed to decide "who fetches the rope".
+
+## The technical gap: there is no quest state in `BotWorldState`
+
+`docs/AGENT-DESIGN.md` §1 verified that the SDK exposes no quest fields (no journal, no quest
+points, no stage). A hero program therefore has to:
+
+1. **keep its own progress ledger** — `bots/<bot>/quests.json`, keyed by quest id:
+   `{ "waterfall": { "stage": 4, "evidence": "…", "at": "…" } }`;
+2. **verify each step by effect**, not by intent: item gained with the right count, xp delta
+   in the rewarded skill at the end, a dialog branch observed, quest-point interface text;
+3. **resume rather than replay** — a crashed run restarts at the recorded stage, and the
+   supervisor treats a quest as a task with a target ("waterfall complete") and a bounded
+   session budget.
+
+This is the same discipline the rest of the stack already uses (positive evidence, per-run
+status, no claim without a delta), applied to a domain where the only oracle is the reward.
+
+## Implementation plan
+
+| step | what | verify | effort |
+| --- | --- | --- | --- |
+| 1 | `quest-lib.ts`: talk/confirm/buy/walk helpers + `quests.json` ledger + reward verifier | a no-op quest run writes and re-reads the ledger | 1 h |
+| 2 | **Cook's Assistant** end-to-end (bucket of milk, egg, pot of flour via the windmill) | 300 Cooking xp observed + 1 QP | 2 h |
+| 3 | **Waterfall Quest** — the first real prize: prep items (rope/runes/food), dungeon route, 2 gems for the statue | +13,750 Atk and Str observed, ledger stage = done | 3 h |
+| 4 | `Doric's Quest`, `Monk's Friend`, `Restless Ghost` — cheap xp/QP to build the 32 QP pool | xp deltas per quest | 2 h |
+| 5 | Quartermaster rule: "hero needs item X" → worker task | a hero run that never stalls for an item | 2 h |
+
+Steps 1–2 are the framework check (no combat, no danger), step 3 is the payoff, step 4 is
+the QP ladder, step 5 is where the hivemind starts paying for itself.
+
+The first three quests are **T2 work** (an agent reads the wiki, discovers the dialog paths,
+records a trace) and then get promoted to T1 programs — exactly the ladder in
+`docs/AGENT-DESIGN.md`, and the reason the ledger records stages: a quest only promotes once
+the promoted script reproduces it from a fresh session.
