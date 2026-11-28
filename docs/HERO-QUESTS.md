@@ -272,7 +272,8 @@ Four things make it work, and each fixed a way the old setup was wrong:
    already publishes. A quest session PASSes when the journal says `complete`; a journal that
    says otherwise refutes a green batch and the session is `ABORTED`. With **no** journal in the
    status file the xp reward is the fallback evidence — absence of telemetry may not select a
-   negative claim.
+   negative claim. A journal that *is* present but does not list the name is a plan typo and
+   refutes the quest (`aborted: incomplete`), not "unknown" — the journal lists every quest.
 2. **A completed quest never reruns.** Two independent guards: the declared precondition
    `quest_not_complete:<name>`, and an implicit journal check in `selectTask` (so a plan without
    the precondition still cannot re-attempt a done quest).
@@ -284,7 +285,11 @@ Four things make it work, and each fixed a way the old setup was wrong:
    number in the wiki, the SDK and this repo's docs is server-xp ÷ 10. Without the conversion
    Cook's Assistant looks like 300 xp (level 1) instead of 75,000 (Cooking 1 → 28) on this
    world's `xpRate: 25`. Unmeasured quests score highest (explore first), and quests skip the
-   degeneracy floor — a one-off is not degenerate for being slow.
+   degeneracy floor — a one-off is not degenerate for being slow. Both sides of that formula must
+   be in server units: `status.xp` is client units, so the current xp is multiplied by 10 as well,
+   or a quest in an already-trained skill looks 3x more valuable than it is. A quest that keeps
+   aborting has its score halved per abort, so a cheap-but-failing quest cannot outrank training
+   forever.
 4. **Preconditions are only as good as the file they are read from.** That file is written only
    by funded, recorded runs, so fleet runs and manual sessions leave it stale (#5). Past
    `max_status_age_s` (default 1800) state-dependent preconditions are treated as unknown, and

@@ -273,7 +273,7 @@ export type BotStatus = {
      */
     quests?: Array<{ name: string; status: 'not_started' | 'in_progress' | 'complete' }>;
     questPoints?: number;
-    /** When the state above was observed. `updated` is when the file was written; they differ only on failure. */
+    /** When the state above was read from the client. Freshness is measured from this, not `updated`. */
     stateAt: string;
     hiscores: { playtime: string | null; overallLevel: number | null; overallRank: number | null; readAt: string | null; error?: string } | null;
     lastBatch: {
@@ -363,6 +363,8 @@ export async function writeStatus(opts: {
 }): Promise<BotStatus | null> {
     const { sdk, botName, error, durationMs, tally } = opts;
     const state = sdk.getState();
+    // Stamp where the evidence came from: this is the freshness anchor the supervisor reads.
+    const stateAt = new Date().toISOString();
     const d = digest(state);
     const server = process.env.SERVER ?? '';
     const kind = worldKind(server);
@@ -412,7 +414,7 @@ export async function writeStatus(opts: {
     const status: BotStatus = {
         bot: botName,
         updated: new Date().toISOString(),
-        stateAt: new Date().toISOString(),
+        stateAt,
         server: server || 'localhost',
         levels,
         xp,

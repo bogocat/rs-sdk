@@ -12,6 +12,7 @@ import {
     computeOutcome,
     emptyLedger,
     levelsGained,
+    lookupQuest,
     questCompleteIn,
     matchSessionsToRuns,
     normalizeLedger,
@@ -352,8 +353,30 @@ describe('quests as supervised tasks', () => {
 
     test('the journal name match is a substring, case-insensitive, and literal', () => {
         expect(questCompleteIn(JOURNAL, "Cook's Assistant")).toBe(true);
-        expect(questCompleteIn(JOURNAL, 'cooks assistant')).toBeNull(); // apostrophe is literal
         expect(questCompleteIn(JOURNAL, 'Restless Ghost')).toBe(false); // matches "The Restless Ghost"
+        // A journal that IS present and does not list the name refutes it: that is a plan typo
+        // (the journal lists every quest), not "unknown".
+        expect(questCompleteIn(JOURNAL, 'cooks assistant')).toBe(false); // the apostrophe is literal
+        expect(lookupQuest(JOURNAL, 'cooks assistant')).toBe('unlisted');
+        expect(lookupQuest(JOURNAL, 'Restless Ghost')).toBe('incomplete');
+    });
+
+    test('the shortest substring match wins, so "X" never shadows "X II"', () => {
+        const journal = [
+            { name: 'Dragon Slayer II', status: 'not_started' as const },
+            { name: 'Dragon Slayer', status: 'complete' as const },
+        ];
+        expect(lookupQuest(journal, 'Dragon Slayer')).toBe('complete');
+    });
+
+    test('an unlisted quest refutes and carries a reason instead of a reasonless abort', () => {
+        const outcome = computeOutcome({
+            task: { ...QUEST, quest: 'Cooks Assistant' }, // typo: no apostrophe
+            batchRc: 0,
+            status: { ...status({ verdict: 'PASS', script: 'quest_cooks.ts', ticks: 596, xpGained: { Cooking: 7500 } }), quests: JOURNAL },
+        });
+        expect(outcome.verdict).toBe('ABORTED');
+        expect(outcome.aborted).toBe('incomplete');
     });
 
     test('a run without journal telemetry is unknown, not "not complete"', () => {
@@ -514,6 +537,32 @@ describe('rebuild from per-run status files', () => {
             [{ path: 'a', updated: '2026-11-28T03:30:00.000Z', status: status({ script: 'chopburn.ts' }) }]
         );
         expect(matched).toEqual([null]);
+    });
+
+    test('a probe session keeps its repair kind and stays a PASS on rebuild', () => {
+        // The probe is synthetic (never in plan.json): if the rebuild forgot that, a PASSing
+        // probe would be re-derived as a no-progress FAIL and inflate the fail count.
+        const l = legacyLedger();
+        l.sessions.push({
+            at: '2026-11-28T03:55:00.000Z',
+            task: 'probe',
+            program: 'probe.ts',
+            verdict: 'PASS',
+            progressed: true,
+            aborted: null,
+            degenerate: false,
+            ticks: 0,
+            xp: 0,
+            xpPerTick: 0,
+            levelsGained: 0,
+            error: null,
+        });
+        const probeRun = { path: 'runs/w17-probe.json', updated: '2026-11-28T03:54:30.000Z', status: status({ verdict: 'PASS', script: 'probe.ts', ticks: 0 }) };
+        const { ledger: rebuilt } = rebuildLedger({ ledger: l, tasks: [TRAIN, REPAIR], runs: [...w17Runs, probeRun] });
+        const probe = rebuilt.sessions.find(s => s.task === 'probe')!;
+        expect(probe.verdict).toBe('PASS');
+        expect(rebuilt.tasks.probe!.fails).toBe(0);
+        expect(rebuilt.tasks.probe!.passes).toBe(1);
     });
 
     test('rebuild is idempotent: a second pass changes nothing', () => {

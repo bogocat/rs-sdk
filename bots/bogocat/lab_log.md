@@ -619,6 +619,19 @@ units = 75,000 server xp = Cooking 1 → 28, not "+300 xp". `docs/METHODS-RESEAR
 comparison against runebench's "peak xp/min" is still unverified on this point — do not quote
 our xp/tick against another harness until that is checked.
 
+**Review round 1 (two real bugs, both invisible in the acceptance run):**
+1. `questLevels` mixed units — `status.xp` is client units but the xp curve is server units, so a
+   quest rewarding a skill that already had xp was overstated (level 30 Cooking predicted +23
+   levels instead of +8). Correct for a fresh skill, which is exactly why `w06` looked right.
+2. `questCompleteIn` returned `null` for *both* "no journal" and "journal doesn't list that name",
+   so a plan typo (`Cooks Assistant`) fell through to the xp fallback and could record PASS
+   against a journal that never confirmed the quest. Now: exact match, then shortest substring,
+   else `unlisted` — which refutes with `aborted: incomplete`.
+Also fixed from the same round: a probe session was re-classified as a `train` task by `--rebuild`
+(so a PASSing probe became a no-progress FAIL); a *fresh* status with no journal dead-ended
+instead of probing; a quest that aborts cheaply forever could starve training (now halved per
+abort); `stateAt` is stamped where the state is read, not where the file is written.
+
 **Still true, now twice-measured:** `chopburn.ts` has no drop-on-full branch. With a 28/28 pack
 it burns a whole session on one chop and the stall guard ends it (session 5 above; `w20`
 earlier at 1.8 xp/tick). `woodcut.ts` has the branch — port it before farming chopburn.

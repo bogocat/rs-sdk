@@ -134,10 +134,6 @@ function loadJson<T>(path: string, fallback: T): T {
 // treated as "not satisfied" for training and "maybe" for repair: an account with no
 // status file gets repaired/probed rather than trusted.
 // ---------------------------------------------------------------------------
-function invCount(status: StatusFile | null, re: RegExp): number {
-    return (status?.inventory ?? []).filter(([name]) => re.test(name)).reduce((n, [, c]) => n + c, 0);
-}
-
 export type PreconditionVerdict = { ok: boolean; why: string };
 
 const itemNames = (status: StatusFile | null) => [
@@ -260,9 +256,11 @@ function questLevels(task: Task, status: StatusFile | null, plan: Plan): number 
     if (!task.reward_xp || !plan.xp_rate || !status) return null;
     let levels = 0;
     for (const [skill, wikiXp] of Object.entries(task.reward_xp)) {
-        const cur = status.xp[skill] ?? 0;
+        // BOTH sides must be in the same unit: the curve (`xpForLevel`/`levelFromXp`) is server
+        // xp, `status.xp` is what the client published, i.e. server xp / 10 (UpdateStatEncoder).
+        const curServerXp = (status.xp[skill] ?? 0) * 10;
         const gain = wikiXp * 10 * plan.xp_rate;
-        levels += levelFromXp(cur + gain) - levelFromXp(cur);
+        levels += levelFromXp(curServerXp + gain) - levelFromXp(curServerXp);
     }
     return levels;
 }
@@ -275,14 +273,23 @@ function questLevels(task: Task, status: StatusFile | null, plan: Plan): number 
 function scoreTask(task: Task, record: TaskRecord | undefined, status: StatusFile | null, plan: Plan, ledger: Ledger): number {
     if (targetMet(task, status)) return -1;
     if (task.priority === 'quest') {
-        // A quest is a one-off: its value is the levels it pays, its cost the ticks it took
-        // last time. Unmeasured quests score highest (explore first), same as training.
+        // A quest is a one-off: its value is the levels it pays, its cost the ticks it took last
+        // time. Unmeasured quests score highest (explore first), same as training.
+        const record = ledger.tasks[task.id];
         const levels = questLevels(task, status, plan);
-        if (levels === null) return Number.POSITIVE_INFINITY;
+        if (levels === null) {
+            // Cannot be ranked (no reward_xp, or the plan declares no xp_rate): say so and let
+            // training win, instead of an infinity that starves everything else forever.
+            log(`  warn ${task.id}: no reward_xp/xp_rate - cannot rank this quest, so it scores 0`);
+            return 0;
+        }
         const ticks = ledger.sessions.filter(s => s.task === task.id && s.ticks > 0).map(s => s.ticks);
         const measuredTicks = median(ticks);
-        if (measuredTicks <= 0) return Number.POSITIVE_INFINITY;
-        return levels / measuredTicks;
+        const raw = measuredTicks > 0 ? levels / measuredTicks : Number.POSITIVE_INFINITY;
+        // A quest that aborts without completing (each abort is cheap, so its measured rate looks
+        // great) must not outrank training forever. Halve per abort until it is retired.
+        const aborts = record?.aborts ?? 0;
+        return raw / (1 + aborts);
     }
     const measured = median(record?.xpPerTick ?? []);
     if (measured <= 0) return Number.POSITIVE_INFINITY; // unmeasured: explore first
@@ -298,6 +305,7 @@ function selectTask(plan: Plan, ledger: Ledger, status: StatusFile | null, fresh
     const alreadyDone = (t: Task) => t.quest !== undefined && journalStatus(status, t.quest) === 'complete';
     const staleSkipped: string[] = [];
 
+    const unknownSkipped: string[] = [];
     const runnable = plan.tasks.filter(t => {
         if (blocked(t) || alreadyDone(t)) return false;
         const pre = t.preconditions ?? [];
@@ -310,6 +318,9 @@ function selectTask(plan: Plan, ledger: Ledger, status: StatusFile | null, fresh
         const verdicts = pre.map(p => ({ p, v: evalPrecondition(p, status) }));
         const failed = verdicts.filter(x => !x.v.ok);
         if (failed.length > 0) log(`  skip ${t.id}: ${failed.map(f => `${f.p}: ${f.v.why}`).join('; ')}`);
+        // A *fresh* file that still cannot answer (no journal in this run's status) is the same
+        // situation as staleness: the only way to learn is to look.
+        if (failed.some(f => f.v.why.startsWith('journal unknown'))) unknownSkipped.push(t.id);
         return failed.length === 0;
     });
 
@@ -330,7 +341,7 @@ function selectTask(plan: Plan, ledger: Ledger, status: StatusFile | null, fresh
 
     // Nothing runnable and the evidence is stale: one cheap session buys fresh evidence for
     // every precondition, instead of a login spent on a task that cannot work.
-    if (staleSkipped.length > 0 && !blocked(PROBE_TASK)) return PROBE_TASK;
+    if ((staleSkipped.length > 0 || unknownSkipped.length > 0) && !blocked(PROBE_TASK)) return PROBE_TASK;
     return null;
 }
 
@@ -407,7 +418,9 @@ function runStatusFiles(bot: string): RunStatus[] {
 
 function doRebuild(bot: string, plan: Plan, ledgerPath: string, ledger: Ledger, dryRun: boolean) {
     const runs = runStatusFiles(bot);
-    const { ledger: rebuilt, changes, unmatched } = rebuildLedger({ ledger, tasks: plan.tasks, runs, plan });
+    // The probe is synthetic (not in the plan) but its recorded sessions must keep their kind or
+    // a rebuild re-derives a PASSing probe as a no-progress FAIL.
+    const { ledger: rebuilt, changes, unmatched } = rebuildLedger({ ledger, tasks: [PROBE_TASK, ...plan.tasks], runs, plan });
     log(`rebuild: ${rebuilt.sessions.length} session(s), ${runs.length} run status file(s), ${changes.length} changed, ${unmatched.length} unmatched`);
     for (const c of unmatched) log(`  UNMATCHED ${c.at} ${c.task} (${c.program}) - kept as recorded, no run file to re-derive from`);
     for (const c of changes) {
