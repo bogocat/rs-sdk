@@ -131,8 +131,7 @@ levels, 243k xp. `bogocat` on the community board: **total level 93, rank 22,053
 | --- | --- | --- | --- |
 | 1 | ~~Ghost quest: the skull~~ | **RESOLVED** — skull at (3120,9567) from the world index; complete on `w21`, `w22` | — |
 | 2 | ~~Cook's Assistant: the mill~~ | **RESOLVED** — hopper on L2 at (3166,3307); complete on `w21`, `w23` | — |
-| 2b | **Supervisor verdict is one bit** | `supervise.ts:349` `effectProven = xp > 0`: ~half the 15 FAILs made real xp (`w17` chopburn FAIL at 34k xp), their `xpPerTick` is never recorded, and a PASS at 0.41 xp/tick counts | split into `{progressed, aborted_reason}`; record xp/tick for every session; count only "no progress" toward the 3-strike block |
-| 2c | **Quests are not supervisor tasks yet** | quests run by hand via `batch.sh` | add `quest_*` tasks to `plan.json` gated on `questState != complete`; precondition = items the rs2 needs |
+| → | **Tracked as issues now** (issues enabled 2026-11-28) | [#1](https://github.com/bogocat/rs-sdk/issues/1) supervisor verdict split · [#2](https://github.com/bogocat/rs-sdk/issues/2) quests as supervisor tasks · [#3](https://github.com/bogocat/rs-sdk/issues/3) M4 on `bogocat` · [#4](https://github.com/bogocat/rs-sdk/issues/4) M2 safe-skill rates + policy | new work goes in issues; this table keeps only rows not yet filed |
 | 3 | **Food quantity** | 3 cooked shrimp vs 21+ HP of spider damage | `FOOD_TARGET=10`, relight the campfire when it expires (fire loc vanishes mid-batch) |
 | 4 | **Hivemind is designed, not built** | `docs/COLLABORATION.md` | build the **axe mule**: two bots, one trade, verify on the receiver; then the quartermaster |
 | 5 | **`BUILD_VERIFY=false` still needed** | PR #75 fixed `.loc`, `.obj` still mismatches our content | regenerate the content pack or complete the #75 approach for `.obj` |

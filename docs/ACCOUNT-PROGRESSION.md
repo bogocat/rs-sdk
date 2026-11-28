@@ -282,5 +282,6 @@ N=2 costs ~3% of the rate and N=6 costs ~10%.
    or keep them as tasks in this repo?
 
 Defaults I will proceed with if there is no objection: (1) board-first for `bogocat`,
-lab-first for the fleet; (2) ≤30 min logged-in per day, 3 sessions; (3) keep plans in-repo
-as markdown + `plan.json`, no issue tracker.
+lab-first for the fleet; (2) ≤30 min logged-in per day, 3 sessions; (3) ~~keep plans in-repo
+as markdown + `plan.json`, no issue tracker~~ — **decided 2026-11-28: issues enabled on
+`bogocat/rs-sdk`** (#1-#4); plans stay as `plan.json`, work items are issues.
