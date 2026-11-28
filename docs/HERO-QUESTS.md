@@ -94,12 +94,39 @@ points, no stage). A hero program therefore has to:
 This is the same discipline the rest of the stack already uses (positive evidence, per-run
 status, no claim without a delta), applied to a domain where the only oracle is the reward.
 
+## Field notes from the first quest run (2026-11-28)
+
+`bots/_template/quest_cooks.ts` + `bots/_template/quest-lib.ts` are the framework
+(`bots/<bot>/quests.json` holds the resumable stage ledger). What the first real run proved,
+and what it found out the hard way:
+
+| step | result |
+| --- | --- |
+| talk to the Cook, accept the quest | ✅ works — multi-page dialog, option preference (`What's wrong?` → `Yes, I'll help you.`) |
+| bucket of milk | ✅ works — **item-on-NPC** (`use bucket on Cow`). Worth recording: this content's cow is named `Cow`, and grepping the unpacked npc config for a `Milk` option returns nothing, which made me wrongly conclude the step was unimplementable. The live interaction accepts the bucket. **Lesson: verify the interaction, not the config.** |
+| egg | eggs and chickens are at **(3220-3240, 3290-3300)** — the wiki's "northeast of Lumbridge" note is roughly 40 tiles off on this map; the scout found them |
+| wheat | field at **(3205-3230, 3340-3355)**; **dark wizards (level 20+) patrol the north edge** — a real hazard for a 10 HP account |
+| windmill / hopper / bin | **not found yet** — scanned (3150-3230, 3290-3360); no `Hopper`/`Windmill`/`Flour bin` loc appeared. Likely further north/east of the field, or the loc names differ. This is the one blocking step for Cook's Assistant |
+| hand-in | not reached |
+
+Consequence for the ladder: Cook's Assistant is a *bad* first quest on this build — not because
+of the milk (that works) but because the flour step needs an unfound multi-floor windmill and
+a wheat field guarded by dark wizards. The cheapest *completable* first heroes are:
+
+- **Fight Arena** (+13 levels): **no items at all**, only fights — pick it once the account can
+  survive a level-20ish opponent (our `combat.ts` gets HP to 25-30 quickly).
+- **Tree Gnome Village** (+10 levels): needs **6 normal logs** — we can chop those ourselves,
+  no shop, no windmill.
+- **Vampire Slayer** (+5): beer, garlic (Morgan's cupboard), stake + hammer (Dr. Harlow) — all
+  obtainable, one weak boss.
+
 ## Implementation plan
 
 | step | what | verify | effort |
 | --- | --- | --- | --- |
 | 1 | `quest-lib.ts`: talk/confirm/buy/walk helpers + `quests.json` ledger + reward verifier | a no-op quest run writes and re-reads the ledger | 1 h |
-| 2 | **Cook's Assistant** end-to-end (bucket of milk, egg, pot of flour via the windmill) | 300 Cooking xp observed + 1 QP | 2 h |
+| 2 | ◐ **Cook's Assistant** — framework + 3 of 5 stages verified (accept, milk, egg field located); blocked on the unfound windmill, and the wheat field is wizard-guarded | 300 Cooking xp observed + 1 QP | 2 h done, 1 h left |
+| 2b | **Tree Gnome Village** or **Fight Arena** as the first *completable* hero quest | reward xp observed | 2-3 h |
 | 3 | **Waterfall Quest** — the first real prize: prep items (rope/runes/food), dungeon route, 2 gems for the statue | +13,750 Atk and Str observed, ledger stage = done | 3 h |
 | 4 | `Doric's Quest`, `Monk's Friend`, `Restless Ghost` — cheap xp/QP to build the 32 QP pool | xp deltas per quest | 2 h |
 | 5 | Quartermaster rule: "hero needs item X" → worker task | a hero run that never stalls for an item | 2 h |

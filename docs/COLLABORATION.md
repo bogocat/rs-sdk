@@ -71,6 +71,27 @@ Success criterion is the *receiving* bot's next session passing without a repair
 trade turns out to be flaky (both clients must be online at the same instant), the fallback
 is the current sell-and-buy path, which already works.
 
+## Roadmap addition: the recovery runner (idea, not built)
+
+Desired future role — a bot that answers a death: when a hero dies, its items drop on the
+ground at the death tile (the engine keeps only the 3 most valuable), and they despawn.
+A recovery runner would:
+
+1. **carry the death away from the loss**: `Protect Item` (Prayer 25) keeps one extra item on
+   death, so the hero's prayer level and overhead prayer management come before the run;
+2. **reach the tile fast**: run energy from Agility, plus teleports (Varrock/Lumbridge/
+   Falador teleport spells at 25/31/37 Magic, or an amulet of glory) instead of walking;
+3. **sweep the pile**: `sdk.findGroundItem` over the death tile, oldest-first (items despawn on
+   a timer), banking immediately to avoid a second death;
+4. **know when not to bother**: if the death tile is in a monster den (Varrock sewers, the
+   level-24 graveyard) the recovery runner is a resupply task, not a retrieval task.
+
+Two honest caveats for planning: on the **community** server we run one account, so a recovery
+runner is only possible on the **local** fleet (it needs a second character in the world); and
+in 2004 a death's drops are visible to other players only after a delay, so the window is
+tighter than it looks. Effort: ~4 h once a hero exists (needs Prayer 25, a teleport unlock,
+and a route table per training area). Queued after the hero ladder, not before it.
+
 ## Risks / open questions
 
 - **Synchronisation**: trade needs both bots online simultaneously, so the fleet scheduler has

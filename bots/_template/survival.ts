@@ -114,7 +114,11 @@ export async function defendSelf(bot: BotActions, sdk: BotSDK, maxTiles = 2): Pr
         const st = survey(sdk);
         const foe = st.hostiles.find(h => h.distance <= maxTiles);
         if (!foe) break;
-        const res = await bot.attack(foe.index).catch(() => null);
+        // Pass the resolved NPC, not its index: `attack` takes a CombatTarget (NearbyNpc /
+        // player / name / regex), not a raw index.
+        const npc = (sdk.getState()?.nearbyNpcs ?? []).find((n: any) => n.index === foe.index);
+        if (!npc) break;
+        const res = await bot.attack(npc).catch(() => null);
         if (!res?.success) break;
         // Wait for the fight to resolve (npc vanishes from the nearby list) without
         // assuming a fixed number of ticks.

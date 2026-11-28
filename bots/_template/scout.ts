@@ -28,6 +28,8 @@ type SpotReport = {
     trees: number;
     aggressive: string[];
     npcs: string[];
+    ground?: string[];
+    locs?: string[];
     hp: string | null;
     message?: string;
 };
@@ -61,12 +63,16 @@ await runScript(async ({ bot, sdk }) => {
             .map((n: any) => `${n.name}@${n.distance}`);
         const trees = (st?.nearbyLocs ?? []).filter((l: any) => /^tree$/i.test(l.name)).length;
 
+        const ground = (st?.groundItems ?? []).map((g: any) => `${g.name}x${g.count}@${g.distance}`);
+        const locs = (st?.nearbyLocs ?? []).map((l: any) => `${l.name}@${l.distance}`);
         const report: SpotReport = {
             spot: [spot.x, spot.z],
             reached: true,
             trees,
             aggressive,
             npcs: npcs.slice(0, 10),
+            ground: ground.slice(0, 6),
+            locs: locs.slice(0, 12),
             hp: st?.player ? `${st.player.hp}/${st.player.maxHp}` : null,
         };
         reports.push(report);

@@ -440,3 +440,33 @@ Gap recorded: `BotWorldState` has **no quest state** (no journal, no quest point
 stage) — a hero program must keep its own `bots/<bot>/quests.json` ledger and verify each
 step by effect, with the reward xp as the completion oracle. That is the same
 positive-evidence rule the rest of the stack uses.
+
+## 2026-11-28 (cont.) — hero quest framework + Cook's Assistant discovery
+
+**Framework shipped** (`bots/_template/quest-lib.ts`): a resumable per-quest ledger
+(`bots/<bot>/quests.json`, stages + evidence + block reasons), dialog navigation with option
+preference, item-on-NPC/loc helpers, ground pickup, area *seek* (walk a list of waypoints and
+probe — fields move, single tiles break), and a reward verifier. `quest_cooks.ts` is the first
+user of it.
+
+**Verified on `w21`**: the multi-page Cook dialog with the right branch (`What's wrong?` →
+`Yes, I'll help you.`), and **milking a cow by using the bucket on it** — which also corrected
+my own mistake: I had concluded milk was unimplementable because grepping the unpacked npc
+config found no `Milk` option. The live interaction accepts the bucket; the config grep was
+misleading. Verify the interaction, not the config.
+
+**Field coordinates discovered by scouting** (the wiki's are ~40 tiles off on this map):
+chicken farm with eggs on the ground at (3220-3240, 3290-3300); wheat field at (3205-3230,
+3340-3355) with **dark wizards patrolling its north edge**; Lumbridge cooking range at
+(3190,3345). `scout.ts` now reports locs and ground items as well as NPCs.
+
+**Windmill: not found.** Scanned the whole (3150-3230, 3290-3360) block — no `Hopper`,
+`Windmill` or `Flour bin` loc. That is the one blocking step for Cook's Assistant, which makes
+it a poor *first* hero quest despite the reward. Recommending **Fight Arena** (no items at all)
+or **Tree Gnome Village** (6 logs we can chop) as the first completable hero quest instead.
+
+**Roadmap jot (operator idea):** a *recovery runner* role — when a hero dies, a second account
+retrieves the dropped items. Needs `Protect Item` (Prayer 25) on the hero, run energy/Agility
+and a teleport unlock for the runner, and a per-area route table; only possible on the local
+fleet (the community server is one account), and death drops are visible to others only after
+a delay. Written into `docs/COLLABORATION.md`, not scheduled.

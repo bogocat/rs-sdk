@@ -5,6 +5,7 @@ await runScript(async ({ bot, sdk }) => {
     const before = survey(sdk);
     const food = (sdk.getState()?.inventory ?? []).find((i: any) => /bread|shrimps/i.test(i.name));
     console.log('[eatprobe] before ' + JSON.stringify({ hp: before.hp, maxHp: before.maxHp, food: before.food, item: food?.name }));
+    if (!food) throw new Error(`no edible item (survey counted ${before.food})`);
     const res = await bot.eatFood(food.name).catch((e: Error) => ({ success: false, message: e.message }));
     console.log('[eatprobe] result ' + JSON.stringify(res));
     await sdk.waitForTicks(4).catch(() => {});
