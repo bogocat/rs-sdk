@@ -1,7 +1,7 @@
 declare const process: { env: Record<string, string | undefined> };
 
 import { runScript } from '../../sdk/runner';
-import { stayAlive, survey } from './survival';
+import { jitter, phaseAlign, stayAlive, survey } from './survival';
 
 // Combat training: the only way to raise **Hitpoints**, which is what actually caps a
 // session. Every point of damage dealt gives Hitpoints xp, so max HP grows with fighting,
@@ -68,6 +68,8 @@ await runScript(async ({ bot, sdk }) => {
         if (!st?.inGame) throw new Error('lost game session');
         if (st.player?.lifeId !== lifeId0) throw new Error('died during combat training');
 
+        await phaseAlign(sdk, process.env.BOT_USERNAME ?? 'bot');
+        await jitter(sdk);
         await stayAlive(bot, sdk, msg => console.log(`[combat] ${msg}`));
 
         const now = combatXp(sdk);

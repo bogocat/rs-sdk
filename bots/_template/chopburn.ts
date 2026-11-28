@@ -1,7 +1,7 @@
 declare const process: { env: Record<string, string | undefined> };
 
 import { runScript } from '../../sdk/runner';
-import { stayAlive } from './survival';
+import { jitter, phaseAlign, stayAlive } from './survival';
 
 // Measure the cheapest early progression loop: chop a log, burn it, repeat.
 //
@@ -59,6 +59,8 @@ await runScript(async ({ bot, sdk }) => {
         const st = sdk.getState();
         if (!st?.inGame) throw new Error('lost game session');
         if (st.player?.lifeId !== lifeId0) throw new Error('died during chopburn');
+        await phaseAlign(sdk, process.env.BOT_USERNAME ?? 'bot');
+        await jitter(sdk);
         await stayAlive(bot, sdk, msg => console.log(`[chopburn] ${msg}`));
 
         // Choose the best burnable tier this character can both chop and burn. Falls back

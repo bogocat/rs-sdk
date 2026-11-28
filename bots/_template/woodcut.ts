@@ -1,7 +1,7 @@
 declare const process: { env: Record<string, string | undefined> };
 
 import { runScript } from '../../sdk/runner';
-import { stayAlive, survey } from './survival';
+import { jitter, phaseAlign, stayAlive, survey } from './survival';
 
 // Phase 1: bounded woodcutting batch. Chops, drops logs when full, logs out at the end.
 // The batch is time-bounded on purpose: playtime is the hiscore tiebreak, so every
@@ -57,6 +57,8 @@ await runScript(async ({ bot, sdk }) => {
         const st = sdk.getState();
         if (st?.player?.lifeId !== lifeId0) throw new Error(`died (lifeId ${lifeId0} -> ${st?.player?.lifeId})`);
         if (!st?.inGame) throw new Error('lost game session');
+        await phaseAlign(sdk, process.env.BOT_USERNAME ?? 'bot');
+        await jitter(sdk);
         await stayAlive(bot, sdk, msg => console.log(`[woodcut] ${msg}`));
         const hpNow = survey(sdk);
         if (hpNow.frac < MIN_HP_FRAC) {

@@ -20,6 +20,45 @@ import type { BotSDK } from '../../sdk/index';
 const WORK_FRAC = Number(process.env.WORK_HP_FRAC ?? 0.5);
 const HARD_FLOOR = Number(process.env.HARD_HP_FRAC ?? 0.3);
 
+// ---------------------------------------------------------------------------
+// Timing jitter.
+//
+// There is no anti-cheat on a bot-only research server, so jitter here is NOT about looking
+// human — it is an engineering tool with two real uses:
+//   1. de-synchronising a fleet. N bots that act on the same tick contend for the same tree
+//      ("Tree was felled by someone else") and log in on the same tick (takeover cooldowns).
+//   2. robustness: shifted timings expose races (a fishing spot that moves mid-click, a
+//      level-up dialog that lands between two actions) that a perfectly periodic loop hides.
+// It is not free: every jitter tick is a tick not spent chopping. JITTER_TICKS=0 by default,
+// and docs/METHODS-RESEARCH.md records the measured cost of turning it on.
+// ---------------------------------------------------------------------------
+const JITTER_TICKS = Number(process.env.ACTION_JITTER_TICKS ?? 0);
+const PHASE_OFFSET = process.env.BOT_PHASE_OFFSET !== undefined ? Number(process.env.BOT_PHASE_OFFSET) : null;
+
+let phased = false;
+
+/** Wait 0..JITTER_TICKS ticks (uniform). No-op unless ACTION_JITTER_TICKS is set. */
+export async function jitter(sdk: BotSDK): Promise<number> {
+    if (JITTER_TICKS <= 0) return 0;
+    const n = Math.floor(Math.random() * (JITTER_TICKS + 1));
+    if (n > 0) await sdk.waitForTicks(n).catch(() => {});
+    return n;
+}
+
+/**
+ * One-time offset so a fleet does not act in lockstep. Set BOT_PHASE_OFFSET to a distinct
+ * value per bot (fleet.sh assigns index*3), or leave it unset to derive one from the name.
+ */
+export async function phaseAlign(sdk: BotSDK, name: string): Promise<void> {
+    if (phased) return;
+    phased = true;
+    const offset =
+        PHASE_OFFSET !== null
+            ? PHASE_OFFSET
+            : [...name].reduce((a, c) => a + c.charCodeAt(0), 0) % (Number(process.env.PHASE_SPREAD ?? 12) || 12);
+    if (offset > 0) await sdk.waitForTicks(offset).catch(() => {});
+}
+
 const HOSTILE = /giant spider|^spider$|goblin|imp|bear|skeleton|zombie|scorpion|dark wizard|thief|highwayman|customer/i;
 // `raw ` is excluded on purpose: raw shrimps match a naive /shrimps/ test but cannot be
 // eaten, which made the bot report "food: 3" while starving to 1/10 HP (2026-11-28).

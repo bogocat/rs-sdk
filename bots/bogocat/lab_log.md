@@ -371,3 +371,38 @@ rotation (not just style) is the next lever.
 fork implements the count dialog and `allowAll`, so these need a verification run rather
 than a rewrite. Operational traps to keep in mind: MCP calls >3–4 min drop the socket, and a
 background script plus MCP cannot share one bot.
+
+## 2026-11-28 (cont.) — cost tracking, jitter, and the collaboration design
+
+**Cost is now tracked, both halves.** `bun scripts/cost.ts <bot> [--session <pi-log>]`:
+runtime is $0 per session (deterministic scripts, no model in the loop); authoring is
+measured from the pi session log's per-call `usage.cost.total`. This entire stack — upstream
+merge, local world, supervisor, repair, the fishing investigation, combat, the research pass
+— cost **$0.96 across 406 model calls**. That is ~$0.008/level and ~$0.03/1k xp so far, and
+it amortises to zero because the programs keep running.
+
+Reframed in xp/tick (the unit our ledger uses, benchmark rates normalised to 400 ms ticks):
+LLM-in-the-loop agents achieve **0.9–4.1 xp/tick** at $0.002–0.027 per 1k xp, while our
+scripted chopburn runs at **47–68 xp/tick** for $0. The two levers are "no model in the loop"
+and "spend the expensive model once, on the novel part". Break-even against the cheapest
+per-decision agent (deepseek-flash, $0.0016/1k xp) is ~600k xp of scripted play ≈ 45 real
+training sessions, after which the stack is free.
+
+**Timing jitter** is implemented (`ACTION_JITTER_TICKS`, `BOT_PHASE_OFFSET` in `survival.ts`)
+and off by default — there is no anti-cheat to evade here, so its value is de-synchronising a
+fleet (same-tick bots fell each other's trees; same-tick logins collide on takeover) and
+exposing races. Its cost is arithmetic rather than measured, because the A/B run died: at a
+measured 30 ticks/chop, uniform 0..N jitter costs N/2 extra ticks per action, so N=2 ≈ 3% of
+rate, N=6 ≈ 10%. The clean A/B needs a safe spot plus a food stock to survive it.
+
+**Willows are live.** The tiered-burn change picked up automatically once `w19` reached WC 43
+/ FM 46: `tier":"^willow$"`, 32,437 xp in 483 ticks (67.2 xp/tick), against ~68 xp/tick on
+normal logs — the win is that the *same ticks* now buy 2.25x the firemaking xp, which is what
+matters when the skill, not the rate, is the constraint.
+
+**Collaboration:** design in `docs/COLLABORATION.md`. xp is not shareable, but items are —
+food, axes and coins are exactly what our failure modes need. Recommended architecture is a
+deterministic *quartermaster* (reads every bot's `status.local.json`, emits a trade plan)
+plus a T0 `supply.ts` per bot, with the LLM doing strategy only. First experiment queued:
+the axe mule (stocked bot → axeless bot, verify on the receiver), which would remove the
+"death = dead account" wall permanently.

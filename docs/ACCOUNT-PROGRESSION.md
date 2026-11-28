@@ -223,6 +223,38 @@ the design doc's promotion gate: equal xp/tick and lower failure rate than the s
 
 ---
 
+## 6b. Cost model — runtime is $0, authoring is a one-off (tracked)
+
+`bun scripts/cost.ts <bot> [--session <pi-session.jsonl>]` reports both halves:
+
+- **runtime**: $0 per session. The supervisor runs deterministic TypeScript through the
+  gateway; no model is in the loop. That is the T0/T1 tiers doing their job.
+- **authoring**: real money, once per program. Measured by summing `usage.cost.total` over a
+  pi session log: this whole stack (upstream merge, local world, supervisor, repair, the
+  fishing investigation, combat, the research pass) cost **$0.96** across 406 model calls.
+
+Amortised over the runs so far that is ~$0.008 per level and ~$0.03 per 1k xp — and it
+trends to zero as the same programs keep running. For comparison, LLM-in-the-loop agents on
+the same emulator pay **every time**: $0.002–0.027 per 1k xp (deepseek-flash → fable-5), at
+0.9–4.1 xp/tick versus our scripted 47–68 xp/tick.
+
+So "cheap" has two levers, and we use both:
+1. **runtime**: scripts, not models, in the loop (a 17–75x rate advantage at $0 marginal);
+2. **authoring**: spend the expensive model on the *novel* problem once (the fishing bug,
+   the supervisor design), then let cheap or no model run it forever. Break-even against the
+   cheapest per-decision agent is ~600k xp of scripted play — about 45 real training
+   sessions — after which the whole stack is free.
+
+## 6c. Timing jitter — an engineering tool, not camouflage
+
+There is no anti-cheat on a bot-only server, so jitter buys nothing in stealth. It is still
+in the toolbox for two real reasons: de-synchronising a fleet (bots that act on the same tick
+fell each other's trees and collide on login takeovers) and robustness testing (shifted
+timings expose races a periodic loop hides). `ACTION_JITTER_TICKS` (uniform 0..N) and
+`BOT_PHASE_OFFSET` implement it in `survival.ts`; it is **off by default** because the cost is
+exact and unavoidable: expected extra ticks per action = N/2, so at a measured 30 ticks/chop,
+N=2 costs ~3% of the rate and N=6 costs ~10%.
+
 ## 6. Observability and escalation
 
 - `bun scripts/status.ts <bot>` — levels, last batch, hiscores cross-check (exit 2 on
