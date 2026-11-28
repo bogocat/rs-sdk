@@ -169,7 +169,15 @@ So, in order:
    *decision number* comes from (ledger, rates, status), the community account, or a rebuild/
    migration: one independent reviewer pass, verified against real fixtures — one reviewer, not
    a committee. Secrets or anything touching `bogocat`'s profile: operator go first.
-7. **A boolean is not a measurement.** `effectProven = xp > 0` cost a session table that
+7. **No network lookups for game facts.** Mechanics, rates, levels, prices, spots, quest
+   branches and teleport gates come from `server/content/**` (rs2 + configs + pack),
+   `scripts/world-index.ts`, `learnings/`, the local `wiki/`, or a measurement of your own.
+   The historical game is not the spec: this build differs (willows need Firemaking 30, the
+   river spot is `_freshfish`, the castle range is quest-locked). If the repo cannot answer it,
+   it is a hypothesis to measure — not a thing to look up. Observed cost of getting this wrong:
+   reasoning from memory produced a wrong cost model (travel "paid every session" — position
+   persists, `PlayerLoading.ts:75`) and two wasted queries for facts the configs already had.
+8. **A boolean is not a measurement.** `effectProven = xp > 0` cost a session table that
    threw away the best sessions and blessed the worst (#1). When a verdict drives a policy,
    record the facts it is made of (`scripts/lib/session-outcome.ts`), and prefer the
    session's own observation (the trace digest) over whatever file happens to be on disk.

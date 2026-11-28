@@ -635,3 +635,141 @@ abort); `stateAt` is stamped where the state is read, not where the file is writ
 **Still true, now twice-measured:** `chopburn.ts` has no drop-on-full branch. With a 28/28 pack
 it burns a whole session on one chop and the stall guard ends it (session 5 above; `w20`
 earlier at 1.8 xp/tick). `woodcut.ts` has the branch — port it before farming chopburn.
+
+## 2026-11-28 (late) — #4 first measurement: thieving, and the food truth
+
+**Rule adopted after review:** no network lookups for game facts. The repo is the spec
+(`server/content` rs2 + configs + pack, `world-index.ts`, `learnings/`, local `wiki/`). Written
+into HANDOFF §6b. Cost of learning it: I reasoned from memory that travel is "paid every
+session" — it is not, position persists (`PlayerLoading.ts:75` restores x/z from the save), so a
+move is paid once and the supervisor's *lack of a position term* is the real bug (#8 corrected,
+folded into #4).
+
+**`bots/_template/thieve.ts`** — pickpocket men/women at Lumbridge, effect-gated on thieving xp
+(never the dispatch), stall guard on xp (200 ticks), stun-streak valve at 20. Two 30-second
+traces on `w19`, level 1 → 43:
+
+| trace | ticks | steals / attempts | xp | xp/tick | HP floor |
+| --- | --- | --- | --- | --- | --- |
+| 1 (lvl 1→32) | 303 | 46 / 154 | 9,200 | **30.4** | 27 → 17 |
+| 2 (lvl 32→43) | 301 | 59 / 146 | 11,800 | **39.2** | 17 → 11 |
+| 3 | — | — | — | — | **FAIL hp 8/27, food 0** |
+
+Server table behind it (`skill_thieving/configs/pickpocking/pickpocket.dbrow`): man/woman level 1,
+`experience=80` (server units), `stun_ticks=8`, `stun_damage=1`. So a 30-second session ate ~90-108
+damage in stuns. **Thieving is a food activity in disguise** — best single-skill xp/tick measured
+so far, and it cannot run without a food stock. That is the third independent confirmation that
+the food chain (fishing → cooking → carry) is the load-bearing dependency, not a nicety.
+
+First attempt on `w06` (fresh, no food) died down to 3/11 HP and aborted: a fresh account should
+hit `food` before `thieving`, which the supervisor's repair pre-emption already does once food
+has a rate.
+
+**Correction (same session, better model):** calling thieving a "food activity" overstates it.
+The operator's point is right and the server agrees: respawn is `p_teleport(map_findsquare(0_50_50_21_18,
+0, 2, …))` = **(3221±2, 3218±2)** (`player/scripts/death.rs2:50`) — Lumbridge centre, i.e. on top
+of the men/women — with the 3 priciest items kept and everything else dropping at the death tile
+for `lootdrop_duration = 200` ticks. So a thieving death costs ~10 ticks of walking and nothing
+else, and food's value is *session length*, not survival. What matters is a per-area death cost:
+`walk_back + items beyond keep-3 + loot lost if walk_back > 200 ticks`. Near home that is ~0; in a
+far area, or while carrying something pricier than the keep-3, it is not.
+
+**Also learned:** `MAX_STUN_STREAK` was the wrong primary check — at level 1 eight stuns in a row
+is normal luck, not a wrong target. `stat_random(thieving, success_chance)` from the dbrow is the
+real model; the falsifiable gate is "no xp in 200 ticks".
+
+## 2026-11-28 (later still) — fletching: sourcing logs, and why one bow at a time is slow
+
+**Log sourcing decision (independent, not a quartermaster).** A log is already worth two skills:
+chopping gives Woodcutting (`trees.dbrow`: normal 250, willow 675 server xp) and the *same* log
+gives Fletching (`cut_logs.dbrow`: normal longbow 100 at level 10, willow longbow 415 at level 40).
+A mule would not create xp, only move items between two bots that are both free — and it costs a
+second simultaneous login plus a trade window. Trading *is* implemented (`bot.trade`, `tradeWith`,
+`acceptTrade` + tests), so a quartermaster is a program, not new protocol; it earns its place when
+an input **cannot** be produced in the same session (runes for Magic, bars for smithing, a mould).
+
+The knife, the one input fletching needs, is a **map-placed ground item at (3224,3202)** in
+Lumbridge — `world-index.ts 'knife' --type obj` — so the whole chain is self-contained.
+
+**Measured** (`w06`, one 46 s session, knives+oak logs inherited from earlier sessions):
+`462 ticks, 2 chops, 2 bows, WC +1,250, Fletching +375, 3.52 xp/tick total (0.81 Fletching),
+231 ticks/bow.` That is a *lower bound*, and the reason is visible: `fletchLogs` clicks the named
+product button, i.e. **make 1**. The interface publishes Make X / Make 10 / Make 5 beside each
+product (`sdk/action-quantity.ts:112-130`), so a bow should cost a fraction of 231 ticks once the
+make-N path is used. Instrument the dialog before quoting a fletching rate.
+
+Two bugs found by running (both fixed):
+- oak logs at Fletching 1 are **unfletchable** — `cut_logs.dbrow` has no shaft product for oak and
+  its bows need level 20/25 — so the first version looped on "No fletching product matched".
+  The program now picks a product from (log tier, Fletching level) and drops log tiers it cannot
+  work.
+- a 28/28 pack makes every tree a failure (the chopburn wedge, third sighting). `fletch.ts` drops
+  unstrung bows and unusable logs before chopping and fails loudly if the pack is still full.
+
+## 2026-11-28 (night) — the dialog is the rate: fletching 3.5 -> 25 xp/tick
+
+**The measurement that mattered.** `bot.fletchLogs` clicks the button that carries the product's
+*name*, and in every make-X dialog that button is **make 1**. A live dump
+(`bots/_template/fletch_probe.ts`) of the fletching dialog:
+
+```
+1 Make X | 2 Make 10 | 3 Make 5 | 4 "15 Arrow Shafts"
+5 Make X | 6 Make 10 | 7 Make 5 | 8 "Short Bow"
+9 Make X | 10 Make 10 | 11 Make 5 | 12 "Long Bow"
+```
+
+So one bow cost a whole open-click-wait cycle: **231 ticks/bow, 3.52 xp/tick**. Clicking the
+quantity button of the product's own group (`Make 10`, i.e. product index − 2) makes ten:
+
+| trace | ticks | chops/bows | WC xp | Fletch xp | xp/tick | ticks/bow |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | 410 | 12 / 11 | 7,500 | 2,750 | **25.0** | 37.3 |
+| 2 | 422 | 9 / 9 | 5,625 | 2,250 | **18.7** | 46.9 |
+| 3 | 403 | 11 / 11 | 6,875 | 2,750 | **23.9** | 36.6 |
+
+Median 23.9 xp/tick across two skills, Fletching 1 → 34 over three sessions. That is a **6.8x**
+correction from one button, and it is the first measurement where a skill the fleet had never
+trained rivals the woodcutting loop on the board's own currency (Fletching levels are cheap now;
+Firemaking levels are not).
+
+Captured as a reusable helper (`bots/_template/skill-dialog.ts`, `makeQuantity`) because crafting,
+smithing and cooking use the same four-button layout, plus a test
+(`scripts/test/skill-dialog.test.ts`) that pins the live layout so a UI change breaks a test
+instead of a session.
+
+**Upstream candidate:** `bot.fletchLogs(product)` should take a quantity, or click the group's
+quantity button by default — the SDK's name-matching resolver is correct about *which* button is
+named, but "make 1" is the wrong default for a bot.
+
+## 2026-11-28 (night, second pass) — mining, and two ways a session lies about itself
+
+**`bots/_template/mine.ts`** — copper/tin at the south-east Varrock mine (the nearest ore with
+**zero** aggressive spawns within 12 tiles; Lumbridge has none within 40). Five traces, Mining
+1 → 51, no damage taken at all:
+
+| trace | ticks | ore | xp | xp/tick | level |
+| --- | --- | --- | --- | --- | --- |
+| 1 | 450 | (counter broken, see below) | 10,500 | **23.33** | 1→34 |
+| 2 | 467 | 718 (broken) | 7,875 | 16.86 | 35→42 |
+| 3 | 466 | 612 (broken) | 7,438 | 15.96 | 42→46 |
+| 4 | 315 | 11 | 4,813 | 15.28 | 47→49 |
+| 5 | 307 | 11 | 4,812 | 15.67 | 49→51 |
+
+Two bugs, both of the same family — **a counter that could not have been wrong about the thing
+I asked it**:
+
+1. `interactLoc(rock, 'mine')` returns `success: true` for a click that mined nothing, so my
+   "mined" counter read **1,026 ore in 450 ticks** (0.4 ticks/ore — physically impossible). The
+   number that mattered (xp) was always right; the description was fiction. Now only an ore
+   delta counts.
+2. Then the opposite error: the ore lands a tick or more *after* the click (published state
+   lags), so eight fast clicks in a row read as "no ore" and aborted healthy sessions with the
+   rocks in view. Gate on **xp stall** (150 ticks), exactly as `thieve.ts` does — the same trap
+   the HANDOFF lists for quest dialogs and loc swaps, now hit in a production program.
+
+Also: the index names these locs **"Rocks copper ore" / "Rocks tin ore"**, so a `^Rocks$` match
+finds nothing while the rocks sit one tile away — the "check that could have falsified it" rule
+again, this time caught by the run rather than by a doc.
+
+Fleet rate table now has rates for **four skills the hive had never trained**: thieving
+(30–39), fletching (18.7–25 across two skills), mining (15–23), and the quests' Cooking/Prayer.

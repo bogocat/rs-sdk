@@ -148,7 +148,22 @@ rate is worse than expected.
 
 Measured so far (local world, 100 ms ticks; the community server pays the same ticks per
 action at 400 ms). Survival, not speed, is what caps these numbers today: sessions end when
-HP runs out, not when the xp budget does.
+HP runs out, not when the xp budget does. Thieving is the sharpest case — it is the best
+xp/tick of any single untouched skill measured so far (30–39), and it pays for that in HP
+(one damage per stun, 8 stun ticks each). **Food buys session length there, not survival:** a
+death in Lumbridge respawns you at (3221±2, 3218±2) — on top of the thieving targets — keeps the
+three priciest items, and drops the rest at the death tile for `lootdrop_duration` = 200 ticks
+(`player/scripts/death.rs2`, `drop tables/configs/lootdrop.constant`). Death cost is a property
+of the *area*, not a constant:
+
+```
+death_cost(area) = walk_back(respawn → area)
+                 + value of items beyond the keep-3
+                 + loot lost when walk_back > lootdrop_duration (200 ticks)
+```
+
+At Lumbridge that is ~10 ticks and nothing lost. In a distant area — or carrying something
+pricier than the keep-3 — it is not, and that is where the food chain earns its place.
 
 | activity | xp/tick | notes | source |
 | --- | --- | --- | --- |
@@ -159,6 +174,13 @@ HP runs out, not when the xp budget does.
 | fishing (net, shrimps) | ~1 shrimp / 4-5 ticks incl. retries | spot moves between clicks | `w20` |
 | firemaking alone, fletching, cooking | ? | M2 | — |
 | `throughput.ts` probe (walk loop) | 0 (no xp) | capacity baseline: 380 act/s at 8 bots | 8-bot run |
+| **mining** (copper/tin, SE Varrock; zero hostiles within 12) | **15.3–23.3** | 11 ore per 30 s, 28 ticks/ore, no damage taken across 5 traces; Mining 1→51 | traces `w06`, 30-45 s |
+| **fletching + woodcutting** (self-sourced, make-10) | **18.7–25.0** (2 skills) | 11 bows in 410 ticks; Fletching 1→27 in one session | traces `w06`, 3×40 s |
+| fletching, make-1 (the SDK's named-button path) | 3.5 | 231 ticks/bow — one dialog per item | `w06`, 46 s — the *before* number |
+| fletching only (its own share) | 5.3–6.8 | WC is diluted by the fletching dialog | same traces |
+| **thieving** (men/women, Lumbridge) | **30.4–39.2** | untouched skill; 46/154 and 59/146 steals succeeded, **1 HP lost per stun** (server table: `pickpocket.dbrow` — 8 stun ticks, 1 damage, xp 80) | traces `w19`, 2×30 s: level 1→43 |
+| thieving, level 1–32 | 30.4 | 108 stuns in 303 ticks: the cost is food, not time | `runs/w19-*thieve*` |
+| thieving, level 32–43 | 39.2 | success rate improves with level (46/154 → 59/146) | same |
 
 Chop+burn is the first rung and it demonstrates the breadth point: the same 45 seconds
 that pure chopping spends on one skill at ~55 xp/tick buys **two** skills at 68.5 xp/tick,
