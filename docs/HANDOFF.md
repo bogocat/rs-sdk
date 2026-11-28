@@ -65,6 +65,7 @@ trees (~3220,3230) or the quiet spot (3095,3260).
 | `scout.ts` | ✅ | reports trees/NPCs/locs/**ground items** at candidate tiles — how the real chicken/wheat fields were found |
 | `throughput.ts` | ✅ | capacity probe: 380 act/s at 8 bots, engine 58% of one core |
 | `quest-lib.ts` | ✅ | quest framework: ledger, journal oracle, guarded dialog clicks, **`talkPath` (exact rs2 option strings)**, **world-index helpers** (`placed`/`goTo`/`useLoc`/`useItemOnLocAt`/`climb`), `messagesSince` cursor |
+| `probe.ts` | ✅ | login → publish state → logout; the supervisor's one-session answer to a stale status file (#5) |
 | `quest_cooks.ts` | ✅ | **complete from a fresh account in one session** (`w23`, ~3 min; Cooking +7,500, 1 QP) |
 | `quest_ghost.ts` | ✅ | **complete from a fresh account in one session** (`w22`, ~3 min; Prayer +28,125, 1 QP) |
 | `dialog_probe.ts` | 🔧 | instrument: prints each dialog page's options+indices, click result, journal before/after |
@@ -74,15 +75,15 @@ trees (~3220,3230) or the quiet spot (3095,3260).
 always logs out, per-run status, trace, `SCRIPT_TIMEOUT`), `new-bot.sh` (account + tutorial skip),
 `fleet.sh` (N bots concurrently, spot spreading, resource sampling), `supervise.ts` (plan.json →
 task → outcome → ledger → escalation → `--unblock` → `--rebuild`), **`lib/session-outcome.ts`**
-(the `progressed`/`aborted`/`degenerate` classification, unit-tested in `scripts/test/`), `status.ts`, `watch.sh`, `trace.ts` (integrity check),
+(the `progressed`/`aborted`/`degenerate` classification + quest-journal outcome, unit-tested in `scripts/test/`), `status.ts`, `watch.sh`, `trace.ts` (integrity check),
 `ab-gateway.sh`, `cost.ts`, `quests.ts` (quest ladder ranked by levels gained), **`world-index.ts`** (every
 map-placed loc/NPC spawn/ground item with world coords + floor, from `server/content`; 100k rows,
 0.5 s build, cached in `runs/world-index.json`).
 
 **Fleet state:** 21 accounts, all members (the engine auto-upgrades on a members world), all off
-Tutorial Island. Levels range 28→221. Supervisor ledger (after the #1 rebuild): 31 sessions — 15 pass / 6 aborted-with-progress /
-10 no-progress, 330 levels, 260k xp. The split matters: the fastest session on the board is
-w17's **88.6 xp/tick** chopburn, and it is an ABORTED (HP), not a FAIL. `bogocat` on the community board: **total level 93, rank 22,053, playtime 26m
+Tutorial Island. Levels range 30→225. Supervisor ledger: 36 sessions — 19 pass / 6 aborted-with-progress / 11 no-progress, 469 levels, 317k xp. The split
+matters: w17's **88.6 xp/tick** chopburn is the fastest session on the board and it is an
+ABORTED (HP), not a FAIL. Best accounts: w19 225 total levels, w18 164k xp, w03 Woodcutting 75. `bogocat` on the community board: **total level 93, rank 22,053, playtime 26m
 10s**.
 
 ## 5. The findings that cost the most to learn (do not re-learn these)
@@ -140,6 +141,8 @@ w17's **88.6 xp/tick** chopburn, and it is an ABORTED (HP), not a FAIL. `bogocat
 | 6 | **Snapshot/branch hygiene** | merged branches `pr-54/74/75/108/117/118/131`, `cherry/prs`, `quest-state` | deleted at handoff (verify with `git branch`) |
 | 7 | ~~Supervisor verdict was one bit~~ | **RESOLVED** ([#1](https://github.com/bogocat/rs-sdk/issues/1)) — `PASS`/`ABORTED`/`FAIL`/`ERROR` from `progressed` + `aborted` + `degenerate`; xp/tick recorded for every session that spent ticks; only no-progress sessions block. Existing ledgers rebuilt with `--rebuild` (w17: FAIL → ABORTED `hp`, 88.6 xp/tick) | keep the split honest — new abort messages land in `error` until an arm in `session-outcome.ts` claims them |
 | 8 | **Stale `status.local.json` inflates level counts** | a 0-tick `food` failure on `w19` "gained" 2 levels an unrecorded run had earned hours earlier | level deltas now come from the trace's pre-session digest (`levelsGained()`), never the on-disk status; a run with no trace and no ticks is credited nothing |
+| 9 | ~~Quests run only by hand~~ | **RESOLVED** ([#2](https://github.com/bogocat/rs-sdk/issues/2)) — quest tasks in `plan.json` (`priority: "quest"`, `quest`, `reward_xp`); the journal is the effect, and a completed quest never reruns. `w06` went 30 → 167 total levels in five unattended sessions (see `docs/HERO-QUESTS.md`) | new quests need a program + a plan entry; ranking uses `plan.xp_rate` (units!) |
+| 10 | ~~Preconditions read a stale status file~~ | **RESOLVED** ([#5](https://github.com/bogocat/rs-sdk/issues/5)) — past `max_status_age_s` (1800) state preconditions are *unknown*, and the supervisor spends one session on `probe.ts` instead of a login on a task that cannot work | keep unrecorded runs out of the fleet, or accept a probe session after them |
 
 ## 6b. How to work in this repo (for the next agent)
 
@@ -160,7 +163,13 @@ So, in order:
 5. **Before you write "impossible"/"absent" anywhere** (a doc, a `blockQuest` reason, a
    comment), name the check that would have found it if it existed. If that check wasn't run,
    the claim isn't evidence.
-6. **A boolean is not a measurement.** `effectProven = xp > 0` cost a session table that
+6. **Match the review to the risk, not to ceremony.** GitHub Actions is disabled on this fork
+   (`gh run list` is empty), so the gate is local. Docs, `bots/_template` programs and tooling
+   nothing else reads: typecheck + the program's own effect check, then merge. Anything a
+   *decision number* comes from (ledger, rates, status), the community account, or a rebuild/
+   migration: one independent reviewer pass, verified against real fixtures — one reviewer, not
+   a committee. Secrets or anything touching `bogocat`'s profile: operator go first.
+7. **A boolean is not a measurement.** `effectProven = xp > 0` cost a session table that
    threw away the best sessions and blessed the worst (#1). When a verdict drives a policy,
    record the facts it is made of (`scripts/lib/session-outcome.ts`), and prefer the
    session's own observation (the trace digest) over whatever file happens to be on disk.

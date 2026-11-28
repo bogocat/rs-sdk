@@ -1,0 +1,44 @@
+{
+  "bot": "w06",
+  "profile": "local",
+  "sessions": 4,
+  "session_gap_s": 8,
+  "xp_rate": 25,
+  "max_status_age_s": 1800,
+  "tasks": [
+    {
+      "id": "repair",
+      "program": "repair.ts",
+      "priority": "repair",
+      "preconditions": ["missing_axe"],
+      "duration_ms": 120000
+    },
+    {
+      "id": "quest:cooks_assistant",
+      "program": "quest_cooks.ts",
+      "priority": "quest",
+      "quest": "Cook's Assistant",
+      "reward_xp": { "Cooking": 300 },
+      "preconditions": ["quest_not_complete:Cook's Assistant"],
+      "duration_ms": 240000
+    },
+    {
+      "id": "quest:restless_ghost",
+      "program": "quest_ghost.ts",
+      "priority": "quest",
+      "quest": "Restless Ghost",
+      "reward_xp": { "Prayer": 1125 },
+      "preconditions": ["quest_not_complete:Restless Ghost"],
+      "duration_ms": 240000
+    },
+    {
+      "id": "chopburn",
+      "program": "chopburn.ts",
+      "priority": "train",
+      "preconditions": ["has_axe", "has_tinderbox"],
+      "target": { "Firemaking": 30 },
+      "duration_ms": 45000,
+      "env": { "CHOP_X": "3193", "CHOP_Z": "3226" }
+    }
+  ]
+}

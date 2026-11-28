@@ -12,6 +12,7 @@ import {
     computeOutcome,
     emptyLedger,
     levelsGained,
+    questCompleteIn,
     matchSessionsToRuns,
     normalizeLedger,
     rebuildLedger,
@@ -336,6 +337,76 @@ const w17Runs = [
     },
 ];
 
+
+describe('quests as supervised tasks', () => {
+    const QUEST: TaskLike = {
+        id: 'quest:cooks_assistant',
+        program: 'quest_cooks.ts',
+        priority: 'quest',
+        quest: "Cook's Assistant",
+    };
+    const JOURNAL = [
+        { name: "Cook's Assistant", status: 'complete' as const },
+        { name: 'The Restless Ghost', status: 'not_started' as const },
+    ];
+
+    test('the journal name match is a substring, case-insensitive, and literal', () => {
+        expect(questCompleteIn(JOURNAL, "Cook's Assistant")).toBe(true);
+        expect(questCompleteIn(JOURNAL, 'cooks assistant')).toBeNull(); // apostrophe is literal
+        expect(questCompleteIn(JOURNAL, 'Restless Ghost')).toBe(false); // matches "The Restless Ghost"
+    });
+
+    test('a run without journal telemetry is unknown, not "not complete"', () => {
+        expect(questCompleteIn(undefined, "Cook's Assistant")).toBeNull();
+        expect(questCompleteIn([], "Cook's Assistant")).toBeNull();
+    });
+
+    test('without journal telemetry the reward xp is the fallback evidence', () => {
+        // Absence of the journal may not select a negative claim, so a run that earned the
+        // reward xp and exited cleanly is a PASS; only a journal that says otherwise refutes it.
+        const outcome = computeOutcome({
+            task: QUEST,
+            batchRc: 0,
+            status: status({ verdict: 'PASS', script: 'quest_cooks.ts', ticks: 596, xpGained: { Cooking: 7500 } }),
+        });
+        expect(outcome.progressed).toBe(true);
+        expect(outcome.verdict).toBe('PASS');
+    });
+
+    test('a completed quest is a PASS even with no xp delta in the batch', () => {
+        const outcome = computeOutcome({
+            task: QUEST,
+            batchRc: 0,
+            status: { ...status({ verdict: 'PASS', script: 'quest_cooks.ts', ticks: 596 }), quests: JOURNAL },
+        });
+        expect(outcome.verdict).toBe('PASS');
+        expect(outcome.progressed).toBe(true);
+        expect(outcome.degenerate).toBe(false); // a one-off is not degenerate for being slow
+    });
+
+    test('the journal overrides a green batch: quest not complete is not a PASS', () => {
+        const outcome = computeOutcome({
+            task: { ...QUEST, quest: 'Restless Ghost' },
+            batchRc: 0,
+            status: {
+                ...status({ verdict: 'PASS', script: 'quest_ghost.ts', ticks: 1053, xpGained: { Prayer: 28125 } }),
+                quests: JOURNAL,
+            },
+        });
+        expect(outcome.verdict).toBe('ABORTED');
+        expect(outcome.progressed).toBe(true);
+    });
+
+    test('a stale rate floor does not block a quest: quests skip the degenerate arm', () => {
+        const outcome = computeOutcome({
+            task: QUEST,
+            batchRc: 0,
+            status: { ...status({ verdict: 'PASS', script: 'quest_cooks.ts', ticks: 5000 }), quests: JOURNAL },
+        });
+        expect(outcome.verdict).toBe('PASS');
+        expect(outcome.xpPerTick).toBe(0);
+    });
+});
 
 describe('levels gained (session-local, never a stale status file)', () => {
     test('counts only increases across the skills present', () => {

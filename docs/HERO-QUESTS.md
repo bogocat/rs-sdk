@@ -248,3 +248,68 @@ Both "blockers" in the table above were answered by `server/content` in seconds:
 Tree Gnome Village (+10, 6 logs) and Fight Arena (+13, combat) are the next ladder rungs;
 Doric's Quest / Sheep Shearer / Imp Catcher are stage-0 QP fillers that should each be
 ~1 hour with the recipe above. Waterfall (+22) is the first real prize.
+
+## Quests as supervisor tasks (2026-11-28, #2)
+
+Quests are now plan entries, so the fleet climbs the ladder unattended. The shape:
+
+```jsonc
+{
+  "id": "quest:cooks_assistant",
+  "program": "quest_cooks.ts",
+  "priority": "quest",
+  "quest": "Cook's Assistant",                 // journal name (substring, case-insensitive)
+  "reward_xp": { "Cooking": 300 },              // wiki units, as scripts/quests.ts prints them
+  "preconditions": ["quest_not_complete:Cook's Assistant"],
+  "duration_ms": 240000
+}
+```
+
+Four things make it work, and each fixed a way the old setup was wrong:
+
+1. **The journal is the effect, not the xp.** `status.<world>.json` now carries `quests`,
+   `questPoints` and `equipment` (`sdk/observe.ts`), captured from the journal tab the client
+   already publishes. A quest session PASSes when the journal says `complete`; a journal that
+   says otherwise refutes a green batch and the session is `ABORTED`. With **no** journal in the
+   status file the xp reward is the fallback evidence — absence of telemetry may not select a
+   negative claim.
+2. **A completed quest never reruns.** Two independent guards: the declared precondition
+   `quest_not_complete:<name>`, and an implicit journal check in `selectTask` (so a plan without
+   the precondition still cannot re-attempt a done quest).
+3. **Ranking is levels-per-tick, like training.** `reward_xp` is quoted the way the wiki and
+   `scripts/quests.ts` quote it (1x units), and the supervisor converts with
+   `plan.xp_rate`: `levels = level(xp + wikiXp * 10 * xpRate) - level(xp)` summed over the
+   rewarded skills, cost = median ticks of that task's recorded sessions. The `* 10` is not a
+   fudge: the engine sends experience as `exp / 10` (`UpdateStatEncoder.ts:12`), so every xp
+   number in the wiki, the SDK and this repo's docs is server-xp ÷ 10. Without the conversion
+   Cook's Assistant looks like 300 xp (level 1) instead of 75,000 (Cooking 1 → 28) on this
+   world's `xpRate: 25`. Unmeasured quests score highest (explore first), and quests skip the
+   degeneracy floor — a one-off is not degenerate for being slow.
+4. **Preconditions are only as good as the file they are read from.** That file is written only
+   by funded, recorded runs, so fleet runs and manual sessions leave it stale (#5). Past
+   `max_status_age_s` (default 1800) state-dependent preconditions are treated as unknown, and
+   the supervisor spends one session on `probe.ts` (login, publish state, logout) instead of a
+   login on a task that cannot work. `--dry-run` prints the age of the file it decided on.
+
+**Acceptance run** (`w06`, total level 30 → 167, five sessions, no operator input):
+
+```
+session 1/5: probe (probe.ts)                    [status no status file - STALE]
+  PASS probe: 0 xp over 0 ticks
+  skip repair: missing_axe: axe held
+session 2/5: quest:cooks_assistant (quest_cooks.ts) [status 9s old]
+  PASS quest:cooks_assistant: 7500 xp over 596 ticks (12.6 xp/tick), +29 levels
+session 3/5: quest:restless_ghost (quest_ghost.ts)  [status 9s old]
+  PASS quest:restless_ghost: 28125 xp over 1053 ticks (26.7 xp/tick), +46 levels
+session 4/5: chopburn (chopburn.ts)                 [status 9s old]
+  PASS chopburn: 21000 xp over 730 ticks (28.8 xp/tick), +64 levels
+session 5/5: chopburn (chopburn.ts)                 FAIL stall (inventory full - see below)
+```
+
+Rerun: `--dry-run` selects `chopburn` only; the journal reads `Cook's Assistant: complete`,
+`The Restless Ghost: complete`, quest points 2. Next rungs (unchanged ranking): Tree Gnome
+Village (+10) and Fight Arena (+13), then the stage-0 fillers.
+
+`chopburn.ts` has no drop-on-full branch (found twice now): with a 28/28 pack it spends a whole
+session on one chop and the stall guard ends it. `woodcut.ts` has the branch; port it before
+running chopburn on a full pack.

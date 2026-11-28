@@ -34,9 +34,15 @@ export type SessionVerdict = 'PASS' | 'ABORTED' | 'FAIL' | 'ERROR';
 /** The subset of a per-run status file (`runs/<bot>-<stamp>-status.json`) this module reads. */
 export type StatusFile = {
     updated: string;
+    /** When the state was observed (see sdk/observe.ts). Falls back to `updated`. */
+    stateAt?: string;
     levels: Record<string, number>;
     xp: Record<string, number>;
     inventory: [string, number][];
+    equipment?: [string, number][];
+    /** Quest journal. Absent (not empty) when the client could not publish it. */
+    quests?: Array<{ name: string; status: 'not_started' | 'in_progress' | 'complete' }>;
+    questPoints?: number;
     lastBatch: {
         verdict: 'PASS' | 'FAIL';
         script: string | null;
@@ -47,12 +53,14 @@ export type StatusFile = {
     };
 };
 
-export type TaskPriority = 'repair' | 'train';
+export type TaskPriority = 'repair' | 'quest' | 'train';
 
 export type TaskLike = {
     id: string;
     program: string;
     priority?: TaskPriority;
+    /** Journal name this task exists to complete (e.g. "Cook's Assistant"). */
+    quest?: string;
     /** Below this the session is flagged degenerate. Falls back to the plan, then the default. */
     min_xp_per_tick?: number;
 };
@@ -190,6 +198,22 @@ export function classifyAbort(error: string | null | undefined, batchRc?: number
     return 'error';
 }
 
+/**
+ * Quest journal lookup. `null` means the run could not see the journal (an older client, or a
+ * state that never arrived) - which is not the same fact as "this quest is not complete", and
+ * must not be read as one.
+ */
+export function questCompleteIn(
+    quests: StatusFile['quests'] | undefined,
+    name: string
+): boolean | null {
+    if (!quests) return null;
+    const re = new RegExp(name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+    const hit = quests.find(q => re.test(q.name));
+    if (!hit) return null; // the journal didn't list it: unlisted, not "not done"
+    return hit.status === 'complete';
+}
+
 // ---------------------------------------------------------------------------
 // One session → one outcome.
 // ---------------------------------------------------------------------------
@@ -224,15 +248,23 @@ export function computeOutcome(opts: {
     const ticks = status.lastBatch.ticks ?? 0;
     const xpPerTick = ticks > 0 ? xp / ticks : 0;
     const batchPassed = status.lastBatch.verdict === 'PASS' && batchRc === 0;
+    // A quest's effect is the journal, not the xp: the reward can land in a skill that was
+    // already trained, and a stage-completing session can earn nothing at all.
+    const questDone = task.quest ? questCompleteIn(status.quests, task.quest) : null;
     // I3: xp is the effect for a training task; a repair task's objective is explicitly
     // non-xp (buy the axe, cook the shrimp), so its evidence is the batch's own verdict.
-    const progressed = xp > 0 || (task.priority === 'repair' && batchPassed);
-    // Unknown rate (no ticks) is not evidence of a bad rate.
-    const degenerate = progressed && ticks > 0 && task.priority !== 'repair' && xpPerTick < floor;
+    const progressed = xp > 0 || questDone === true || (task.priority === 'repair' && batchPassed);
+    // Unknown rate (no ticks) is not evidence of a bad rate. One-off objectives (repair, quest)
+    // are legitimately slow - a quest is paid for once, so a low rate is not degeneracy.
+    const degenerate =
+        progressed && ticks > 0 && task.priority !== 'repair' && task.priority !== 'quest' && xpPerTick < floor;
     const error = status.lastBatch.error ?? null;
 
     let verdict: SessionVerdict;
-    if (!progressed) verdict = 'FAIL';
+    if (task.quest && questDone === false) {
+        // The journal is the authority and it says the quest is not done, whatever the xp says.
+        verdict = progressed ? 'ABORTED' : 'FAIL';
+    } else if (!progressed) verdict = 'FAIL';
     else if (batchPassed && !degenerate) verdict = 'PASS';
     else verdict = 'ABORTED';
 

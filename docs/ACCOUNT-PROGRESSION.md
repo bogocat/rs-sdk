@@ -48,7 +48,10 @@ So "ensure they are always active & progressing" means two distinct regimes:
 
 Every one of these is currently violable, and three of them were violated today.
 
-- **I1 — no login without a task.** A session starts only when a runnable task exists.
+- **I1 — no login without a task.** A session starts only when a runnable task exists, and a
+  task is runnable only on evidence that is *current*: a state-dependent precondition read from
+  a status file older than `max_status_age_s` is unknown, not satisfied, so the supervisor probes
+  (`probe.ts`, one short session) rather than spending a login on a task that cannot work (#5).
 - **I2 — every session ends in a real logout** (`sendClickComponent(2458)`), including
   failures. A wedged action must not leave the character online (that is a scoring bug).
 - **I3 — every session must prove an effect**: xp delta > 0, or an explicit non-xp
@@ -67,7 +70,10 @@ Every one of these is currently violable, and three of them were violated today.
   axe, which permanently stops woodcutting (`You do not have an axe which you have the
   level to use`). Pre-empt at 70% HP: eat, disengage, or abort.
 - **I5 — self-repair before training.** If a precondition is missing (axe, tinderbox, food,
-  gold), run the repair task instead of failing the training task.
+  gold), run the repair task instead of failing the training task. Quests are tasks too
+  (`priority: "quest"`, `quest`, `reward_xp`): their effect is the **quest journal**, a completed
+  quest never reruns, and they rank against training by levels-per-tick using `plan.xp_rate`
+  (see `docs/HERO-QUESTS.md`).
 - **I6 — bounded and spaced**: one task per session, session ≤ N ticks of *productive*
   time, one login per session, ≥10 s between logins (`TAKEOVER_MIN_MS`).
 - **I7 — failure accounting**: 3 consecutive **no-progress** sessions of the same task ⇒
@@ -87,17 +93,23 @@ plan.json  ──►  supervisor  ──►  bounded batch  ──►  verifier 
  verifiers)                                             hiscores)        alerts)
 ```
 
-**`bots/<bot>/plan.json`** — declarative, not code. An ordered ladder of tasks:
+**`bots/<bot>/plan.json`** — declarative, not code. An ordered ladder of tasks. Task kinds:
+`repair` (pre-empts), `quest` (one-off, journal-gated), `train` (default, ranked by rate):
 
 ```jsonc
 {"tasks":[
-  {"id":"chopburn","program":"chopburn.ts","skill":"Woodcutting","firemaking":true,
-   "preconditions":["has:bronze axe","has:tinderbox"],"target":{"woodcutting":20,"firemaking":20},
-   "ticks":2000,"why":"65 xp/log in two skills, zero travel"},
-  {"id":"repair-axe","program":"buy.ts","args":{"item":"Bronze axe","npc":"Bob","gold":32},
-   "preconditions":["missing:bronze axe"],"priority":"repair"}
+  {"id":"chopburn","program":"chopburn.ts","priority":"train",
+   "preconditions":["has_axe","has_tinderbox"],"target":{"Firemaking":30},
+   "duration_ms":45000,"why":"65 xp/log in two skills, zero travel"},
+  {"id":"quest:cooks_assistant","program":"quest_cooks.ts","priority":"quest",
+   "quest":"Cook's Assistant","reward_xp":{"Cooking":300},
+   "preconditions":["quest_not_complete:Cook's Assistant"]},
+  {"id":"repair","program":"repair.ts","priority":"repair","preconditions":["missing_axe"]}
 ]}
 ```
+
+Plan-level knobs: `xp_rate` (this world is 25 — quest rewards are quoted at 1x, so the
+conversion is `wikiXp * 10 * xpRate`), `max_status_age_s` (default 1800), `default_min_xp_per_tick`.
 
 **Supervisor** (`scripts/supervise.sh` + `sdk/supervise.ts`) — a loop, not a daemon that
 holds a session: resolve preconditions → pick the highest-priority runnable task → acquire

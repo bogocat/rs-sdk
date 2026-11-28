@@ -264,6 +264,17 @@ export type BotStatus = {
     pos: [number, number] | null;
     /** Inventory at the end of the session: the supervisor's precondition input. */
     inventory: [string, number][];
+    /** Equipment at the end of the session: quests hand you things you then wear. */
+    equipment: [string, number][];
+    /**
+     * The quest journal as the server published it. Absent (not empty) when the connected
+     * client predates quest telemetry - an empty array would claim "no quests started",
+     * which is a different fact from "this run could not see the journal".
+     */
+    quests?: Array<{ name: string; status: 'not_started' | 'in_progress' | 'complete' }>;
+    questPoints?: number;
+    /** When the state above was observed. `updated` is when the file was written; they differ only on failure. */
+    stateAt: string;
     hiscores: { playtime: string | null; overallLevel: number | null; overallRank: number | null; readAt: string | null; error?: string } | null;
     lastBatch: {
         script: string | null;
@@ -401,11 +412,17 @@ export async function writeStatus(opts: {
     const status: BotStatus = {
         bot: botName,
         updated: new Date().toISOString(),
+        stateAt: new Date().toISOString(),
         server: server || 'localhost',
         levels,
         xp,
         pos: d?.pos ?? null,
         inventory: (state?.inventory ?? []).map((i: InventoryItem) => [i.name, i.count] as [string, number]),
+        equipment: (state?.equipment ?? []).map((i: InventoryItem) => [i.name, i.count] as [string, number]),
+        // Journal telemetry: the authority on "started / complete", which a quest task's
+        // precondition and its effect check both need. Omitted, not emptied, when unknown.
+        ...(state?.quests ? { quests: state.quests.map(q => ({ name: q.name, status: q.status })) } : {}),
+        ...(typeof state?.questPoints === 'number' ? { questPoints: state.questPoints } : {}),
         hiscores,
         lastBatch: {
             script,

@@ -49,8 +49,13 @@ const ROOT = join(import.meta.dir, '..');
 type Precondition = string;
 
 type Task = TaskLike & {
-    /** 'repair' tasks pre-empt training whenever their preconditions hold. */
-    priority?: 'repair' | 'train';
+    /**
+     * 'repair' pre-empts everything when its preconditions hold; 'quest' ranks against
+     * training by levels-per-tick but is a one-off (see scoreTask); 'train' is the default.
+     */
+    priority?: 'repair' | 'quest' | 'train';
+    /** Reward xp as the WIKI states it (client units); plan.xp_rate converts to server xp. */
+    reward_xp?: Record<string, number>;
     preconditions?: Precondition[];
     /** Stop running this task once every skill here reaches its target. */
     target?: Record<string, number>;
@@ -66,6 +71,18 @@ type Plan = {
     sessions?: number;
     session_gap_s?: number;
     playtime_budget_s?: number;
+    /**
+     * Server xp multiplier of this world (local world and community both run 25; stated
+     * explicitly because quest reward tables are quoted in 1x units).
+     */
+    xp_rate?: number;
+    /**
+     * How old bots/<bot>/status.<profile>.json may be before its *positive* answers stop
+     * selecting a task. A status file is only written by a recorded run, so an unrecorded
+     * session (fleet run, manual script) makes it stale - and then "has_net: true" is a claim
+     * about the past, not about the account (issue #5).
+     */
+    max_status_age_s?: number;
     /** Plan-wide rate floor, overridden per task. */
     default_min_xp_per_tick?: number;
     tasks: Task[];
@@ -121,26 +138,56 @@ function invCount(status: StatusFile | null, re: RegExp): number {
     return (status?.inventory ?? []).filter(([name]) => re.test(name)).reduce((n, [, c]) => n + c, 0);
 }
 
-function evalPrecondition(p: string, status: StatusFile | null): boolean {
-    const missing = (re: RegExp) => !status || invCount(status, re) === 0;
+export type PreconditionVerdict = { ok: boolean; why: string };
+
+const itemNames = (status: StatusFile | null) => [
+    ...(status?.inventory ?? []),
+    ...(status?.equipment ?? []),
+];
+
+function invCountAll(status: StatusFile | null, re: RegExp): number {
+    return itemNames(status).filter(([name]) => re.test(name)).reduce((n, [, c]) => n + c, 0);
+}
+
+/** Journal state for a quest precondition. `null` = the status file could not answer. */
+function journalStatus(status: StatusFile | null, name: string): string | null {
+    if (!status?.quests) return null;
+    const re = new RegExp(name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+    return status.quests.find(q => re.test(q.name))?.status ?? null;
+}
+
+function evalPrecondition(p: string, status: StatusFile | null): PreconditionVerdict {
+    const missing = (re: RegExp) => !status || invCountAll(status, re) === 0;
+    const quest = /^quest_(not_complete|complete):(.+)$/.exec(p);
+    if (quest) {
+        const st = journalStatus(status, quest[2]!);
+        const want = quest[1] === 'complete';
+        if (st === null) return { ok: false, why: `journal unknown for "${quest[2]}"` };
+        const done = st === 'complete';
+        return { ok: done === want, why: `journal ${quest[2]} = ${st}` };
+    }
     switch (p) {
         case 'has_axe':
-            return !missing(/axe/i);
+            return { ok: !missing(/axe/i), why: missing(/axe/i) ? 'no axe in inventory/equipment' : 'axe held' };
         case 'missing_axe':
-            return missing(/axe/i);
+            return { ok: missing(/axe/i), why: missing(/axe/i) ? 'no axe held' : 'axe held' };
         case 'has_tinderbox':
-            return !missing(/tinderbox/i);
+            return { ok: !missing(/tinderbox/i), why: missing(/tinderbox/i) ? 'no tinderbox' : 'tinderbox held' };
         case 'missing_tinderbox':
-            return missing(/tinderbox/i);
+            return { ok: missing(/tinderbox/i), why: missing(/tinderbox/i) ? 'no tinderbox' : 'tinderbox held' };
         case 'has_net':
-            return !missing(/fishing net/i);
+            return { ok: !missing(/fishing net/i), why: missing(/fishing net/i) ? 'no fishing net' : 'net held' };
         case 'missing_net':
-            return missing(/fishing net/i);
-        case 'no_food':
+            return { ok: missing(/fishing net/i), why: missing(/fishing net/i) ? 'no fishing net' : 'net held' };
+        case 'no_food': {
             // Edible only: raw fish match a naive /shrimps/ test but cannot be eaten.
-            return !status || invCount(status, /^(?!raw )(?=.*(bread|shrimps|meat|trout|salmon|tuna|cake))/i) === 0;
-        case 'has_food':
-            return !!status && invCount(status, /^(?!raw )(?=.*(bread|shrimps|meat|trout|salmon|tuna|cake))/i) > 0;
+            const food = invCountAll(status, /^(?!raw )(?=.*(bread|shrimps|meat|trout|salmon|tuna|cake))/i);
+            return { ok: food === 0, why: `edible items: ${food}` };
+        }
+        case 'has_food': {
+            const food = invCountAll(status, /^(?!raw )(?=.*(bread|shrimps|meat|trout|salmon|tuna|cake))/i);
+            return { ok: food > 0, why: `edible items: ${food}` };
+        }
         default:
             break;
     }
@@ -148,21 +195,23 @@ function evalPrecondition(p: string, status: StatusFile | null): boolean {
     if (lvl) {
         const cur = status?.levels[lvl[1]!] ?? 0;
         const n = Number(lvl[3]);
-        switch (lvl[2]) {
-            case '>=':
-                return cur >= n;
-            case '<=':
-                return cur <= n;
-            case '>':
-                return cur > n;
-            case '<':
-                return cur < n;
-        }
+        const ok =
+            lvl[2] === '>='
+                ? cur >= n
+                : lvl[2] === '<='
+                  ? cur <= n
+                  : lvl[2] === '>'
+                    ? cur > n
+                    : cur < n;
+        return { ok, why: `${lvl[1]} ${cur} ${lvl[2]} ${n}` };
     }
     const gold = /^gold>=(\d+)$/.exec(p);
-    if (gold) return invCount(status, /^coins$/i) >= Number(gold[1]);
+    if (gold) {
+        const held = invCountAll(status, /^coins$/i);
+        return { ok: held >= Number(gold[1]), why: `coins ${held}` };
+    }
     log(`unknown precondition "${p}" - treating as unsatisfied`);
-    return false;
+    return { ok: false, why: 'unknown precondition' };
 }
 
 function targetMet(task: Task, status: StatusFile | null): boolean {
@@ -170,13 +219,71 @@ function targetMet(task: Task, status: StatusFile | null): boolean {
     return Object.entries(task.target).every(([skill, want]) => (status.levels[skill] ?? 0) >= want);
 }
 
+// ---------------------------------------------------------------------------
+// Status-file age (issue #5).
+//
+// Preconditions are read from bots/<bot>/status.<profile>.json, which is only written by a
+// recorded run. Fleet runs, manual scripts and crashed batches do not write it, so the file
+// can be hours old - and then "has_net: true" is a claim about the past. w19 was sent on the
+// `food` task with a 4.5-hour-old status that still listed a fishing net the account had lost
+// when it died. Past `max_status_age_s` a state-dependent precondition is therefore *unknown*,
+// not satisfied, and the supervisor probes instead of guessing.
+// ---------------------------------------------------------------------------
+type Freshness = { ageS: number | null; fresh: boolean; maxAgeS: number };
+
+function freshness(status: StatusFile | null, plan: Plan): Freshness {
+    const maxAgeS = Number(plan.max_status_age_s ?? 1800);
+    if (!status) return { ageS: null, fresh: false, maxAgeS };
+    const ms = Date.parse(status.stateAt ?? status.updated);
+    if (!Number.isFinite(ms)) return { ageS: null, fresh: false, maxAgeS };
+    const ageS = Math.max(0, (Date.now() - ms) / 1000);
+    return { ageS, fresh: ageS <= maxAgeS, maxAgeS };
+}
+
+/** A login that only observes and records state, so the next decision has fresh evidence. */
+const PROBE_TASK: Task = { id: 'probe', program: 'probe.ts', priority: 'repair', duration_ms: 20_000 };
+
+function levelFromXp(xp: number): number {
+    for (let i = 98; i >= 0; i--) if (xp >= xpForLevel(i + 1)) return Math.min(i + 2, 99);
+    return 1;
+}
+
+/**
+ * Levels a quest is worth from here, on this server's curve.
+ *
+ * The reward tables (wiki/quests/*.md, scripts/quests.ts) are quoted in the units a 1x world
+ * shows a player, which the engine sends as server-xp / 10 (UpdateStatEncoder.ts:12). This
+ * world runs xpRate 25, so the honest conversion is `wikiXp * 10 * xpRate`; without it Cook's
+ * Assistant looks like 300 xp (level 1) instead of 75,000 (Cooking 1 -> 28).
+ */
+function questLevels(task: Task, status: StatusFile | null, plan: Plan): number | null {
+    if (!task.reward_xp || !plan.xp_rate || !status) return null;
+    let levels = 0;
+    for (const [skill, wikiXp] of Object.entries(task.reward_xp)) {
+        const cur = status.xp[skill] ?? 0;
+        const gain = wikiXp * 10 * plan.xp_rate;
+        levels += levelFromXp(cur + gain) - levelFromXp(cur);
+    }
+    return levels;
+}
+
 /**
  * Rate policy: explore unmeasured tasks once, then run the task with the best
  * levels-per-tick. `xpPerTick / marginal_xp(next level)` is directly comparable across
  * skills, which is why breadth falls out of it for free (low levels are cheap).
  */
-function scoreTask(task: Task, record: TaskRecord | undefined, status: StatusFile | null): number {
+function scoreTask(task: Task, record: TaskRecord | undefined, status: StatusFile | null, plan: Plan, ledger: Ledger): number {
     if (targetMet(task, status)) return -1;
+    if (task.priority === 'quest') {
+        // A quest is a one-off: its value is the levels it pays, its cost the ticks it took
+        // last time. Unmeasured quests score highest (explore first), same as training.
+        const levels = questLevels(task, status, plan);
+        if (levels === null) return Number.POSITIVE_INFINITY;
+        const ticks = ledger.sessions.filter(s => s.task === task.id && s.ticks > 0).map(s => s.ticks);
+        const measuredTicks = median(ticks);
+        if (measuredTicks <= 0) return Number.POSITIVE_INFINITY;
+        return levels / measuredTicks;
+    }
     const measured = median(record?.xpPerTick ?? []);
     if (measured <= 0) return Number.POSITIVE_INFINITY; // unmeasured: explore first
     const skills = Object.keys(task.target ?? {});
@@ -185,19 +292,46 @@ function scoreTask(task: Task, record: TaskRecord | undefined, status: StatusFil
     return measured / marginalXp(level + 1);
 }
 
-function selectTask(plan: Plan, ledger: Ledger, status: StatusFile | null): Task | null {
-    const runnable = plan.tasks.filter(
-        t => !ledger.tasks[t.id]?.blocked && (t.preconditions ?? []).every(p => evalPrecondition(p, status))
-    );
+function selectTask(plan: Plan, ledger: Ledger, status: StatusFile | null, fresh: Freshness): Task | null {
+    const blocked = (t: Task) => !!ledger.tasks[t.id]?.blocked;
+    // A quest whose journal already reads complete never reruns, whatever the plan says.
+    const alreadyDone = (t: Task) => t.quest !== undefined && journalStatus(status, t.quest) === 'complete';
+    const staleSkipped: string[] = [];
+
+    const runnable = plan.tasks.filter(t => {
+        if (blocked(t) || alreadyDone(t)) return false;
+        const pre = t.preconditions ?? [];
+        if (pre.length === 0) return true;
+        if (!fresh.fresh) {
+            // State-dependent preconditions cannot be answered by a stale file (#5).
+            staleSkipped.push(`${t.id} (needs ${pre.join(', ')})`);
+            return false;
+        }
+        const verdicts = pre.map(p => ({ p, v: evalPrecondition(p, status) }));
+        const failed = verdicts.filter(x => !x.v.ok);
+        if (failed.length > 0) log(`  skip ${t.id}: ${failed.map(f => `${f.p}: ${f.v.why}`).join('; ')}`);
+        return failed.length === 0;
+    });
+
+    if (staleSkipped.length > 0) {
+        const age = fresh.ageS === null ? 'no status file' : `${Math.round(fresh.ageS)}s old (max ${fresh.maxAgeS}s)`;
+        log(`status is ${age}: cannot evaluate ${staleSkipped.join(', ')}`);
+    }
+
     const repairs = runnable.filter(t => t.priority === 'repair');
     if (repairs.length > 0) return repairs[0]!;
 
-    const trains = runnable
+    const ranked = runnable
         .filter(t => t.priority !== 'repair')
-        .map(t => ({ task: t, score: scoreTask(t, ledger.tasks[t.id], status) }))
+        .map(t => ({ task: t, score: scoreTask(t, ledger.tasks[t.id], status, plan, ledger) }))
         .filter(x => x.score >= 0)
         .sort((a, b) => b.score - a.score);
-    return trains[0]?.task ?? null;
+    if (ranked[0]) return ranked[0].task;
+
+    // Nothing runnable and the evidence is stale: one cheap session buys fresh evidence for
+    // every precondition, instead of a login spent on a task that cannot work.
+    if (staleSkipped.length > 0 && !blocked(PROBE_TASK)) return PROBE_TASK;
+    return null;
 }
 
 // ---------------------------------------------------------------------------
@@ -369,15 +503,17 @@ async function main() {
                 }
             }
 
-            const task = selectTask(plan, ledger, status);
+            const fresh = freshness(status, plan);
+            const task = selectTask(plan, ledger, status, fresh);
             if (!task) {
-                log('no runnable task - every target is met or every task is blocked');
+                log('no runnable task - every target is met, every task is blocked, or the evidence is stale');
                 break;
             }
 
-            log(`session ${i + 1}/${sessions}: ${task.id} (${task.program})`);
+            const ageText = fresh.ageS === null ? 'no status file' : `${Math.round(fresh.ageS)}s old`;
+            log(`session ${i + 1}/${sessions}: ${task.id} (${task.program})  [status ${ageText}${fresh.fresh ? '' : ` - STALE, max ${fresh.maxAgeS}s`}]`);
             if (dryRun) {
-                log(`dry run: would run ${task.program} with ${JSON.stringify(task.env ?? {})}`);
+                log(` dry run: would run ${task.program} with ${JSON.stringify(task.env ?? {})}`);
                 continue;
             }
 
