@@ -99,6 +99,30 @@ export function startProgress(bot: string, id: string, stage = 0): QuestProgress
     return fresh;
 }
 
+// ---------------------------------------------------------------------------
+// Quest state (upstream PR #74, ported 2026-11-28).
+//
+// Before this, a hero program had to *guess* whether a quest was started: quest varps are
+// server-only and `BotWorldState` carried nothing. The quest journal tab colours every line
+// red/yellow/green, and the collector now publishes that plus quest points, so progress is
+// observable. The ledger stays as a resume mechanism for sub-steps (which the journal cannot
+// see), but the journal is now the authority on "started / in progress / complete".
+// ---------------------------------------------------------------------------
+export type QuestStatus = 'not_started' | 'in_progress' | 'complete' | 'unknown';
+
+export function questState(sdk: BotSDK, name: RegExp | string): { name: string | null; status: QuestStatus } {
+    const quests = (sdk.getState() as any)?.quests as Array<{ name: string; status: string }> | undefined;
+    if (!quests) return { name: null, status: 'unknown' };
+    const re = typeof name === 'string' ? new RegExp(name, 'i') : name;
+    const hit = quests.find(q => re.test(q.name));
+    return { name: hit?.name ?? null, status: (hit?.status as QuestStatus) ?? 'unknown' };
+}
+
+export function questPoints(sdk: BotSDK): number | null {
+    const qp = (sdk.getState() as any)?.questPoints;
+    return typeof qp === 'number' ? qp : null;
+}
+
 export const hasItem = (sdk: BotSDK, re: RegExp): boolean => (sdk.getState()?.inventory ?? []).some(i => re.test(i.name));
 export const countItem = (sdk: BotSDK, re: RegExp): number =>
     (sdk.getState()?.inventory ?? []).filter(i => re.test(i.name)).reduce((n, i) => n + i.count, 0);

@@ -4,6 +4,8 @@ import { runScript } from '../../sdk/runner';
 import {
     blockQuest,
     clearUi,
+    questPoints,
+    questState,
     countItem,
     getProgress,
     hasItem,
@@ -64,6 +66,15 @@ await runScript(async ({ bot, sdk }) => {
         console.log(`[ghost] stage ${stage}: ${evidence}`);
     };
 
+    const journal = questState(sdk, /restless ghost/i);
+    console.log(`[ghost] journal: ${JSON.stringify(journal)} questPoints=${questPoints(sdk)} (ledger stage ${progress.stage})`);
+    if (journal.status === 'complete') {
+        progress = { ...progress, complete: true, evidence: 'journal says complete', updatedAt: new Date().toISOString() };
+        saveProgress(BOT, progress);
+        console.log('[ghost] already complete per the quest journal');
+        await sdk.sendClickComponent(2458);
+        return progress;
+    }
     console.log(`[ghost] start at stage ${progress.stage}, amulet=${countItem(sdk, /ghostspeak/i)}, skull=${countItem(sdk, /skull/i)}`);
 
     // --- stage 0: accept from Father Aereck -----------------------------------------
@@ -204,6 +215,7 @@ await runScript(async ({ bot, sdk }) => {
 
     const logout = await sdk.sendClickComponent(2458);
     console.log('[ghost] logout: ' + JSON.stringify(logout));
+    console.log(`[ghost] journal after run: ${JSON.stringify(questState(sdk, /restless ghost/i))} questPoints=${questPoints(sdk)}`);
     console.log('[ghost] ledger: ' + JSON.stringify(getProgress(BOT, QUEST)));
 
     if (gained < REWARD_XP) throw new Error(`quest not complete (stage ${progress.stage}); prayer +${gained}`);

@@ -138,3 +138,24 @@ The first three quests are **T2 work** (an agent reads the wiki, discovers the d
 records a trace) and then get promoted to T1 programs — exactly the ladder in
 `docs/AGENT-DESIGN.md`, and the reason the ledger records stages: a quest only promotes once
 the promoted script reproduces it from a fresh session.
+
+## Quest state is now observable (upstream #74 ported 2026-11-28)
+
+`BotWorldState` gained `quests: [{ name, status: 'not_started' | 'in_progress' | 'complete' }]`
+and `questPoints`, read from the quest journal tab's line colours plus varp 101. The PR was
+marked CONFLICTING only because it predated newer main; the conflicts were two "both sides
+added fields" cases, resolved by keeping both. Its 22 tests (including a lite test that drives
+real IF_SETCOLOUR/VARP_SMALL packets against the interface archive) pass here.
+
+Live check on the local world: 68 quests in tab order, `Cook's Assistant: in_progress`,
+`The Restless Ghost: not_started`, `questPoints: 0` — an independent confirmation of what our
+ledger recorded, which is exactly why it matters.
+
+`quest-lib.ts` now exposes `questState(sdk, name)` / `questPoints(sdk)`. The journal is the
+authority on whether a quest is started or complete; the per-quest ledger stays for sub-step
+resume, because the journal cannot see "got the egg, still needs flour".
+
+**It immediately earned its keep**: the ghost quest's Aereck step *looks* like it works in the
+dialog transcript ("I'm looking for a quest!" is clicked) but the journal still says
+`not_started`, so that step is not actually taking effect. Before this port, that failure would
+have been invisible.

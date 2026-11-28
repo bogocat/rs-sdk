@@ -12,6 +12,8 @@ import {
     saveProgress,
     seek,
     blockQuest,
+    questPoints,
+    questState,
     startProgress,
     talkTo,
     useItemOnNpc,
@@ -85,6 +87,15 @@ await runScript(async ({ bot, sdk }) => {
         bucket: countItem(sdk, /^bucket$/i),
         grain: countItem(sdk, /^grain$/i),
     });
+    const journal = questState(sdk, /cook/i);
+    console.log(`[quest] journal: ${JSON.stringify(journal)} questPoints=${questPoints(sdk)} (ledger stage ${progress.stage})`);
+    if (journal.status === 'complete') {
+        progress = { ...progress, complete: true, evidence: 'journal says complete', updatedAt: new Date().toISOString() };
+        saveProgress(BOT, progress);
+        console.log('[quest] already complete per the quest journal - nothing to do');
+        await sdk.sendClickComponent(2458);
+        return progress;
+    }
     console.log(`[quest] start at stage ${progress.stage}, items ${JSON.stringify(items())}`);
 
     // --- stage 0: accept the quest from the Cook ------------------------------------
@@ -208,6 +219,7 @@ await runScript(async ({ bot, sdk }) => {
     const logout = await sdk.sendClickComponent(2458);
     console.log('[quest] logout: ' + JSON.stringify(logout));
 
+    console.log(`[quest] journal after run: ${JSON.stringify(questState(sdk, /cook/i))} questPoints=${questPoints(sdk)}`);
     const final = getProgress(BOT, QUEST);
     console.log('[quest] ledger: ' + JSON.stringify(final));
     // The only success claim: the reward xp moved.
