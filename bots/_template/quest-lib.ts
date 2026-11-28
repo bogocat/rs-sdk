@@ -123,7 +123,19 @@ export function questPoints(sdk: BotSDK): number | null {
     return typeof qp === 'number' ? qp : null;
 }
 
-export const hasItem = (sdk: BotSDK, re: RegExp): boolean => (sdk.getState()?.inventory ?? []).some(i => re.test(i.name));
+/**
+ * Inv+equipment, deliberately: quests hand you things you then *wear* (the ghostspeak amulet,
+ * a ring, gloves). An inventory-only helper silently reports "missing" for a worn item, which
+ * cost a whole debugging session on The Restless Ghost.
+ */
+export const hasItem = (sdk: BotSDK, re: RegExp): boolean => {
+    const st = sdk.getState();
+    return [...(st?.inventory ?? []), ...(st?.equipment ?? [])].some(i => re.test(i.name));
+};
+
+/** Inventory only — use when the distinction matters (dropping, banking, selling). */
+export const hasItemCarried = (sdk: BotSDK, re: RegExp): boolean =>
+    (sdk.getState()?.inventory ?? []).some(i => re.test(i.name));
 export const countItem = (sdk: BotSDK, re: RegExp): number =>
     (sdk.getState()?.inventory ?? []).filter(i => re.test(i.name)).reduce((n, i) => n + i.count, 0);
 
@@ -138,10 +150,10 @@ export async function clearUi(bot: BotActions, sdk: BotSDK, maxClicks = 12): Pro
         if (!st) return;
         if (st.dialog?.isOpen) {
             const options = st.dialog.options ?? [];
-            if (options.length > 0) {
-                // Prefer the least committal option; quest-accept options are handled
-                // explicitly by chooseDialog().
-                await sdk.sendClickDialog(options[0]!.index).catch(() => {});
+            if (options.length > 0 && !/click here to continue/i.test(options[0]!.text)) {
+                // Picking a real option here would answer a question we are not asking;
+                // close the dialog instead by walking away from it.
+                await (sdk as any).clickDialogByText(new RegExp(`^${escapeRe(options[0]!.text)}$`)).catch(() => null);
             } else {
                 await sdk.sendClickDialog(0).catch(() => {});
             }
@@ -246,7 +258,9 @@ export async function talkUntil(
                 console.log(`[dialog] page ${page} open=${st.dialog.isOpen} waiting=${(st.dialog as any).isWaiting} options=${JSON.stringify(options.map(o => o.text))}`);
             }
             if (options.length === 0) {
-                await sdk.sendClickDialog(0).catch(() => {});
+                await continueDialog(sdk);
+            } else if (options.length === 1 && /click here to continue/i.test(options[0]!.text)) {
+                await continueDialog(sdk);
             } else {
                 const ranked = [...options].sort((a, b) => scoreOption(b.text, prefer) - scoreOption(a.text, prefer));
                 if (process.env.QUEST_DEBUG) {
@@ -254,12 +268,55 @@ export async function talkUntil(
                 }
                 const pick = ranked[0]!;
                 texts.push(pick.text);
-                await sdk.sendClickDialog(pick.index).catch(() => {});
+                const ok = await clickDialogText(sdk, pick.text);
+                if (!ok && process.env.QUEST_DEBUG) console.log(`[dialog] click failed for "${pick.text}"`);
             }
             await sdk.waitForTicks(1).catch(() => {});
         }
     }
     return { ok: want(), tries: maxTries, texts };
+}
+
+const escapeRe = (t: string) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/**
+ * Click a dialog option by its visible text, using the SDK's *guarded* click.
+ *
+ * This is not cosmetic: `sendClickDialog(index)` fails for option 3+ ("Failed to click dialog
+ * option") on the lite client, while `clickDialogByText` — which binds the click to the
+ * observed page id and component id — works. Every real quest branch we needed is option 3 of
+ * a `p_choice3` ("I'm looking for a quest!", "I've lost the amulet"), which is why both hero
+ * quests stalled at their first question.
+ *
+ * Guarded clicks can also fail with `stale_dialog` when the published state is one tick
+ * behind, so retry on the same intent rather than advancing the conversation.
+ */
+export async function clickDialogText(sdk: BotSDK, text: string, attempts = 4): Promise<boolean> {
+    for (let i = 0; i < attempts; i++) {
+        const st = sdk.getState();
+        if (!st?.dialog?.isOpen) return false;
+        const options = st.dialog.options ?? [];
+        const match = options.find(o => o.text === text) ?? options.find(o => new RegExp(escapeRe(text), 'i').test(o.text));
+        if (!match) return false;
+        const r = await (sdk as any)
+            .clickDialogByText(new RegExp(`^${escapeRe(match.text)}$`))
+            .catch((e: Error) => ({ success: false, message: e.message }));
+        if (r?.success) return true;
+        await sdk.waitForTicks(1).catch(() => {});
+    }
+    return false;
+}
+
+/** Advance a "Click here to continue" page (bare RESUME, the only path that needs no guard). */
+export async function continueDialog(sdk: BotSDK, attempts = 3): Promise<boolean> {
+    for (let i = 0; i < attempts; i++) {
+        const st = sdk.getState();
+        if (!st?.dialog?.isOpen) return false;
+        const r = await sdk.sendClickDialog(0).catch((e: Error) => ({ success: false, message: e.message }));
+        if (r?.success) return true;
+        await sdk.waitForTicks(1).catch(() => {});
+    }
+    return false;
 }
 
 /** Click a dialog option matching `pattern` (falls back to the first option). */
@@ -274,7 +331,11 @@ export async function chooseDialog(sdk: BotSDK, pattern: RegExp): Promise<string
             continue;
         }
         const match = options.find(o => pattern.test(o.text)) ?? options[0]!;
-        await sdk.sendClickDialog(match.index).catch(() => {});
+        if (options.length === 1 && /click here to continue/i.test(match.text)) {
+            await continueDialog(sdk);
+        } else {
+            await clickDialogText(sdk, match.text);
+        }
         await sdk.waitForTicks(1).catch(() => {});
         return match.text;
     }

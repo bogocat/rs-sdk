@@ -74,7 +74,8 @@ await runScript(async ({ bot, sdk }) => {
     const cookBefore = sdk.getSkill('Cooking')?.experience ?? 0;
 
     const step = async (stage: number, evidence: string) => {
-        progress = { ...progress, stage, evidence, updatedAt: new Date().toISOString() };
+        const { blocked, blockedReason, ...rest } = progress as any;
+        progress = { ...rest, stage, evidence, updatedAt: new Date().toISOString() };
         saveProgress(BOT, progress);
         console.log(`[quest] stage ${stage}: ${evidence}`);
     };

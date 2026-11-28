@@ -46,10 +46,10 @@ const GRAVEYARD = [
     { x: 3240, z: 3203 },
 ];
 // Wizard's Tower is "south of Draynor Village"; the basement is reached by a ladder.
+// Scouted 2026-11-28: the tower is at (3105,3160) with a Ladder@4 and Staircase@5 indoors.
 const WIZARD_TOWER_TOWN = [
-    { x: 3105, z: 3162 },
-    { x: 3110, z: 3175 },
-    { x: 3100, z: 3180 },
+    { x: 3105, z: 3160 },
+    { x: 3110, z: 3170 },
 ];
 
 await runScript(async ({ bot, sdk }) => {
@@ -61,7 +61,10 @@ await runScript(async ({ bot, sdk }) => {
     const prayerBefore = sdk.getSkill('Prayer')?.experience ?? 0;
 
     const step = (stage: number, evidence: string) => {
-        progress = { ...progress, stage, evidence, updatedAt: new Date().toISOString() };
+        // Advancing a stage clears any earlier block: the block was a snapshot of a failure
+        // that no longer describes this quest's state.
+        const { blocked, blockedReason, ...rest } = progress as any;
+        progress = { ...rest, stage, evidence, updatedAt: new Date().toISOString() };
         saveProgress(BOT, progress);
         console.log(`[ghost] stage ${stage}: ${evidence}`);
     };
@@ -103,42 +106,41 @@ await runScript(async ({ bot, sdk }) => {
     }
 
     // --- stage 1: Ghostspeak amulet from Father Urhney -------------------------------
-    if (countItem(sdk, /ghostspeak/i) === 0) {
-        // Urhney lives indoors. Arrive, open the door, then step in: interacting through a
-        // closed door fails with a routing rejection that looks like "no NPC here".
+    // Gated on the LEDGER, not on item presence. The amulet is worn after stage 2, and
+    // presence checks are unreliable across a death or takeover (the client can miss an
+    // equipped item), which made the bot re-run this conversation and block itself even
+    // though it had the amulet on. The ledger is the durable record.
+    if (!hasItem(sdk, /ghostspeak/i) && progress.stage < 2) {
+        // Urhney lives indoors: arrive, open the door, step in. Interacting through a closed
+        // door is rejected in a way that reads as "no NPC here".
         const walk = await bot.walkTo(URHNEY.x, URHNEY.z, 3, { timeout: 90_000 });
         if (!walk.success) throw new Error(`cannot reach Father Urhney (${URHNEY.x},${URHNEY.z}): ${walk.message}`);
         await interactLoc(bot, sdk, /^door$/i, /open/i).catch(() => false);
         const inside = await bot.walkTo(URHNEY.x, URHNEY.z, 1, { timeout: 30_000 }).catch(() => ({ success: false }));
         console.log(`[ghost] stepped inside: ${inside.success}`);
-        const urhney = await waitForNpc(sdk, /father urhney/i);
-        if (urhney) await sdk.waitForTicks(1).catch(() => {});
-        // Retry with intent-scored options: the first conversation can end on a dismissive
-        // branch ("Well, that's friendly") which yields no amulet.
-        const talk = await talkUntil(bot, sdk, /father urhney/i, () => countItem(sdk, /ghostspeak/i) > 0, {
+        await waitForNpc(sdk, /father urhney/i);
+
+        // His real branches are option 3 of a p_choice3 ("Father Aereck sent me to talk to
+        // you." / "I've lost the amulet."), which is exactly the index the raw
+        // sendClickDialog() path could not click. clickDialogText() uses the guarded click.
+        const talk = await talkUntil(bot, sdk, /father urhney/i, () => hasItem(sdk, /ghostspeak/i), {
             maxTries: 4,
             prefer: /amulet|lost|aereck|sent|ghost|graveyard/i,
         });
         console.log(`[ghost] urhney dialog (${talk.tries} tries): ${JSON.stringify(talk.texts.slice(-6))}`);
-        if (countItem(sdk, /ghostspeak/i) === 0) {
+        if (!hasItem(sdk, /ghostspeak/i)) {
             const st = sdk.getState();
-            const nearby = (st?.nearbyNpcs ?? []).map((n: any) => `${n.name}@${n.distance}`).slice(0, 8);
-            const locs = (st?.nearbyLocs ?? []).map((l: any) => `${l.name}@${l.distance}`).slice(0, 6);
-            console.log(`[ghost] diagnostic pos=(${st?.player?.worldX},${st?.player?.worldZ}) npcs=${JSON.stringify(nearby)} locs=${JSON.stringify(locs)}`);
-            // Open the door and step inside before giving up: Urhney is indoors.
-            await interactLoc(bot, sdk, /^door$/i, /open/i).catch(() => false);
-            await sdk.waitForTicks(2).catch(() => {});
-            const retry = await talkUntil(bot, sdk, /father urhney/i, () => countItem(sdk, /ghostspeak/i) > 0, {
-                maxTries: 3,
-                prefer: /amulet|lost|aereck|sent|ghost|graveyard/i,
-            });
-            console.log(`[ghost] urhney retry: ${JSON.stringify(retry.texts.slice(-4))}`);
-            if (countItem(sdk, /ghostspeak/i) === 0) {
-                blockQuest(BOT, QUEST, 'Father Urhney did not hand over the ghostspeak amulet');
-                throw new Error('no ghostspeak amulet after talking to Father Urhney');
-            }
+            console.log(
+                `[ghost] diagnostic pos=(${st?.player?.worldX},${st?.player?.worldZ}) npcs=${JSON.stringify((st?.nearbyNpcs ?? []).map((n: any) => `${n.name}@${n.distance}`).slice(0, 6))}`
+            );
+            blockQuest(BOT, QUEST, 'Father Urhney did not hand over the ghostspeak amulet');
+            throw new Error('no ghostspeak amulet after talking to Father Urhney');
         }
         await step(2, 'received the ghostspeak amulet');
+    } else if (progress.stage < 2) {
+        // It may already be worn from an earlier session; record the fact rather than
+        // re-running the conversation (which now only offers joke branches).
+        await step(2, 'already carrying the ghostspeak amulet');
     }
 
     // --- stage 2: equip amulet, speak to the ghost -----------------------------------
@@ -173,11 +175,13 @@ await runScript(async ({ bot, sdk }) => {
 
     // --- stage 3: the skull from the Wizard's Tower basement -------------------------
     if (countItem(sdk, /skull/i) === 0) {
-        const found = await seek(bot, sdk, WIZARD_TOWER_TOWN, s => {
-            const tower = s.findNearbyLoc(/wizard/i, { reachable: true }) ?? s.findNearbyLoc(/ladder/i, { reachable: true });
-            return tower ?? null;
-        });
+        // Deliberately accept an *unreachable* match: the ladder sits behind a closed door,
+        // so requiring reachability made the tower look absent even while standing in it.
+        const found = await seek(bot, sdk, WIZARD_TOWER_TOWN, s => s.findNearbyLoc(/ladder/i) ?? s.findNearbyLoc(/staircase/i));
         if (!found) throw new Error("no Wizard's Tower / ladder found near Draynor");
+        // Walk in and go down.
+        await interactLoc(bot, sdk, /^door$/i, /open/i).catch(() => false);
+        await bot.walkTo(3105, 3161, 1, { timeout: 30_000 }).catch(() => ({ success: false }));
         // Descend: ladder down into the basement.
         const down = await interactLoc(bot, sdk, /ladder/i, /climb.down|down/i).catch(() => false);
         console.log(`[ghost] ladder down: ${down}`);

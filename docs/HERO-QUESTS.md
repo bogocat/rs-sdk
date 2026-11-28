@@ -159,3 +159,34 @@ resume, because the journal cannot see "got the egg, still needs flour".
 dialog transcript ("I'm looking for a quest!" is clicked) but the journal still says
 `not_started`, so that step is not actually taking effect. Before this port, that failure would
 have been invisible.
+
+## The quest-dialog bug that blocked every hero (root-caused 2026-11-28)
+
+Both hero quests stalled at their first question. The cause was not the scripts:
+
+| path | result |
+| --- | --- |
+| `sdk.sendClickDialog(3)` (raw index) | **`Failed to click dialog option`** — option index 3+ is rejected by the lite client |
+| `sdk.clickDialogByText(/…/)` (guarded: page id + component id) | **works**, and it flipped `The Restless Ghost` to `in_progress` on the first try |
+
+Every real quest branch we needed lives at option 3 of a `p_choice3`: Aereck's
+"I'm looking for a quest!", Urhney's "Father Aereck sent me to talk to you." and
+"I've lost the amulet.". The joke branches ("Well, that's friendly.", "I've come to
+repossess your house.") are options 1–2 and always worked, which is what made it look like a
+dialog-content problem rather than an index problem.
+
+`bots/_template/quest-lib.ts` now always uses the guarded click (`clickDialogText()`), retries
+`stale_dialog` on the same intent instead of advancing, and only uses the bare RESUME for
+"Click here to continue" pages. Two supporting fixes: `hasItem()` counts **equipment** as well
+as inventory (the amulet is worn; an inventory-only check reported it missing and made the bot
+re-run a conversation that no longer offered it), and advancing a stage clears any earlier
+`blocked` flag.
+
+Instrument that found it: `bots/_template/dialog_probe.ts` — prints every page's options with
+their indices, the click result, and the quest journal status before/after.
+
+**State after the fix:** The Restless Ghost is `in_progress` with the ghostspeak amulet
+obtained and worn, coffin opened, ghost spoken to, and the ladder descended into the Wizard's
+Tower basement (3104, 9576). Remaining: locate the `ghostskull` — it is a map-placed object with
+no spawning script, so it has to be found in the basement rooms beyond the first door (the altar
+slab loc exists; the skull was not in the entry room).
