@@ -6,18 +6,24 @@ import {
     clearUi,
     countItem,
     getProgress,
-    hasItem,
-    interactLoc,
     pickUp,
     saveProgress,
-    seek,
-    blockQuest,
     questPoints,
     questState,
     startProgress,
     talkTo,
     useItemOnNpc,
-    useItemOnLoc,
+    hasItemCarried,
+    placed,
+    here,
+    goTo,
+    useLoc,
+    useItemOnLocAt,
+    liveLocAt,
+    climb,
+    recentMessages,
+    talkPath,
+    messagesSince,
 } from './quest-lib';
 
 // Cook's Assistant — the framework proof for hero accounts (docs/HERO-QUESTS.md step 2).
@@ -36,34 +42,9 @@ import {
 const QUEST = 'cooks_assistant';
 const BOT = process.env.BOT_USERNAME ?? 'bot';
 
-// Locations from wiki/quests/cooks-assistant.md and the npc docs. The fields are searched,
-// not single tiles: chickens and cows wander, and a rebuilt map moves the spawn cluster.
+// Anchor only; every other target (pot, bucket, egg, cow field, wheat, the mill's three
+// floors) is resolved through the world index (scripts/world-index.ts).
 const COOK = { x: 3209, z: 3215 }; // Lumbridge castle kitchen, ground floor
-const CHICKEN_SPOTS = [
-    // Scouted 2026-11-28: chickens + eggs on the ground live here, not at the wiki's
-    // "northeast of Lumbridge" note (that coordinate is ~40 tiles off on this map).
-    { x: 3230, z: 3295 },
-    { x: 3225, z: 3300 },
-    { x: 3240, z: 3290 },
-];
-const COW_SPOTS = [
-    { x: 3255, z: 3280 }, // Lumbridge cow field (verified by the combat runs)
-    { x: 3245, z: 3290 },
-    { x: 3265, z: 3270 },
-];
-const WHEAT_SPOTS = [
-    // Wheat field scouted at (3205-3230, 3340-3355); dark wizards patrol the north edge.
-    { x: 3205, z: 3345 },
-    { x: 3215, z: 3350 },
-    { x: 3210, z: 3340 },
-];
-const WINDMILL_SPOTS = [
-    // Not yet located; the mill should stand at the north end of the wheat field.
-    { x: 3225, z: 3362 },
-    { x: 3235, z: 3358 },
-    { x: 3215, z: 3368 },
-    { x: 3245, z: 3365 },
-];
 
 await runScript(async ({ bot, sdk }) => {
     const s0 = sdk.getState();
@@ -100,98 +81,148 @@ await runScript(async ({ bot, sdk }) => {
     console.log(`[quest] start at stage ${progress.stage}, items ${JSON.stringify(items())}`);
 
     // --- stage 0: accept the quest from the Cook ------------------------------------
-    if (progress.stage <= 0) {
+    if (journal.status === 'not_started') {
         const walk = await bot.walkTo(COOK.x, COOK.z, 3, { timeout: 60_000 });
         if (!walk.success) throw new Error(`cannot reach the Cook (${COOK.x},${COOK.z}): ${walk.message}`);
-        const talk = await talkTo(bot, sdk, /^cook$/i, { options: /what's wrong|help|yes/i });
-        console.log(`[quest] cook dialog: ${JSON.stringify(talk.texts.slice(0, 8))}`);
-        if (!talk.ok) throw new Error(`cannot talk to the Cook: ${talk.message}`);
-        await step(1, 'spoke to the Cook');
-    }
-
-    // --- stage 1: bucket of milk ----------------------------------------------------
-    if (progress.stage <= 1 && countItem(sdk, /^bucket of milk$/i) === 0) {
-        if (!hasItem(sdk, /^bucket$/i)) {
-            console.log('[quest] no empty bucket — the tutorial kit provides one; buying is a repair task');
-        } else {
-            // The wiki says "dairy cow"; this content names the animal "Cow" and - checked
-            // against the unpacked npc config - exposes only Attack (op2), no Milk option
-            // (`grep -c 'op1=Milk' all.npc` = 0 at the time of writing). So the milk step is
-            // not merely hard here, it is unimplemented: fail fast and record it, instead of
-            // burning a session rediscovering that.
-            const cow = await seek(
-                bot,
-                sdk,
-                COW_SPOTS,
-                s => s.findNearbyNpc(/^cow$/i, { reachable: true }) ?? s.findNearbyNpc(/dairy cow/i, { reachable: true })
-            );
-            if (!cow) {
-                blockQuest(BOT, QUEST, 'no cow in the Lumbridge field');
-                throw new Error('no cow found in the Lumbridge cow field');
-            }
-            const hasMilkOpt = (cow.optionsWithIndex ?? []).some(o => /milk/i.test(o.text));
-            const milked = hasMilkOpt
-                ? await bot.interactNpc(cow, (cow.optionsWithIndex ?? []).find(o => /milk/i.test(o.text))!.opIndex).then(r => r.success)
-                : await useItemOnNpc(bot, sdk, /^bucket$/i, /^cow$|dairy cow/i);
-            await sdk.waitForTicks(2).catch(() => {});
-            if (!milked) console.log('[quest] use bucket-on-dairy-cow rejected');
-            if (countItem(sdk, /^bucket of milk$/i) > 0) {
-                await step(2, 'milked a cow');
-            } else {
-                blockQuest(
-                    BOT,
-                    QUEST,
-                    'milk is unobtainable in this content build: the Cow npc exposes no Milk option (op1=Milk count = 0)'
-                );
-                throw new Error('Cook\'s Assistant is not completable here: no npc offers Milk');
-            }
-        }
-    }
-
-    // --- stage 2: egg ---------------------------------------------------------------
-    if (progress.stage <= 2 && countItem(sdk, /^egg$/i) === 0) {
-        const egg = await seek(bot, sdk, CHICKEN_SPOTS, s => s.findGroundItem(/^egg$/i, { reachable: true }) ?? s.findGroundItem(/^egg$/i));
-        if (!egg) throw new Error('no egg on the ground at the chicken farm');
-        if (await pickUp(bot, sdk, /^egg$/i)) await step(3, 'picked up an egg');
-        else console.log('[quest] egg pickup failed');
-    }
-
-    // --- stage 3: pot of flour (grain → hopper → bin) --------------------------------
-    if (progress.stage <= 3 && countItem(sdk, /^pot of flour$/i) === 0) {
-        if (!hasItem(sdk, /^pot$/i)) throw new Error('no empty pot for the flour');
-        if (countItem(sdk, /^grain$/i) === 0) {
-            // Grain is picked from the wheat locs themselves (no ground spawn to take).
-            const wheatLoc = await seek(
-                bot,
-                sdk,
-                WHEAT_SPOTS,
-                s => s.findNearbyLoc(/wheat/i, { reachable: true }) ?? s.findNearbyLoc(/wheat/i)
-            );
-            if (!wheatLoc) throw new Error('no wheat found in the field');
-            const before = countItem(sdk, /^grain$/i);
-            await bot.interactLoc(wheatLoc, /pick/i).catch(() => null);
-            await sdk
-                .waitForCondition((s: any) => (s?.inventory ?? []).some((i: any) => /^grain$/i.test(i.name)), 8000)
-                .catch(() => {});
-            if (countItem(sdk, /^grain$/i) > before) await step(4, 'picked grain');
-            if (countItem(sdk, /^grain$/i) === 0) throw new Error('could not obtain grain from the wheat field');
-        } else {
-            await step(4, 'already carrying grain');
-        }
-
-        // Windmill: use grain on the hopper (top floor), operate the controls, collect from
-        // the bin on the ground floor with the pot.
-        const mill = await seek(bot, sdk, WINDMILL_SPOTS, s => s.findNearbyLoc(/hopper|windmill/i, { reachable: true }) ?? s.findNearbyLoc(/hopper|windmill/i));
-        if (!mill) throw new Error('no windmill/hopper found');
-        const hopper = await interactLoc(bot, sdk, /hopper/i, /fill|use/i).catch(() => false);
-        if (!hopper) await useItemOnLoc(bot, sdk, /^grain$/i, /hopper/i).catch(() => false);
-        await interactLoc(bot, sdk, /hopper controls|controls|lever/i, /operate|pull/i).catch(() => false);
-
-        const bin = await interactLoc(bot, sdk, /flour bin|bin/i, /empty|fill|take/i).catch(() => false);
-        if (!bin) await useItemOnLoc(bot, sdk, /^pot$/i, /flour bin|bin/i).catch(() => false);
+        // Exact branch from quests/quest_cook/scripts/quest_cook.rs2: "What's wrong?"
+        // (p_choice4) then "Yes, I'll help you." (p_choice2) sets %cookquest = 1.
+        const talk = await talkPath(bot, sdk, /^cook$/i, [/^what's wrong\?/i, /^yes, i'll help you/i]);
+        console.log(`[quest] cook: taken=${JSON.stringify(talk.taken)} unmatched=${JSON.stringify(talk.unmatched)}`);
         await sdk.waitForTicks(2).catch(() => {});
-        if (countItem(sdk, /^pot of flour$/i) > 0) await step(5, 'milled grain into a pot of flour');
-        else console.log('[quest] flour step incomplete (hopper/bin interaction needs discovery)');
+        const now = questState(sdk, /cook/i).status;
+        if (now !== 'in_progress') throw new Error(`the Cook conversation did not start the quest (journal: ${now})`);
+        await step(1, "journal: in_progress after \"Yes, I'll help you.\"");
+    }
+
+    // --- ingredients are gated on the INVENTORY, not on ledger stages --------------
+    // Items are the real state (the server's hand-in checks inv_total of each), and stage
+    // gates went wrong in both directions: a stale stage skipped a missing item, a low stage
+    // redid one already carried. The ledger keeps evidence; the inventory decides.
+
+    // --- bucket of milk -------------------------------------------------------------
+    // Cows here offer Milk (op1, upstream PR #118 "dairy cows can be milked"; the first
+    // version of this script wrongly blocked the quest after grepping an older config).
+    if (countItem(sdk, /^bucket of milk$/i) === 0) {
+        if (!hasItemCarried(sdk, /^bucket$/i)) {
+            // Map-spawned bucket at the chicken farm (3225,3294), next to the egg spawns.
+            const bucketRow = placed('obj', /^bucket_empty$/, { x: 3229, z: 3299 }, { level: 0 });
+            await goTo(bot, sdk, bucketRow, 1);
+            if (!(await pickUp(bot, sdk, /^bucket$/i))) throw new Error(`no bucket: index has one at (${bucketRow.x},${bucketRow.z}) but pickup failed (it may have been taken; it respawns)`);
+        }
+        // NPC rows are spawn points and cows wander, so: walk to the field from the index,
+        // then use whichever cow is live and reachable.
+        const cowRow = placed('npc', /^cow$/, { x: 3255, z: 3280 }, { level: 0 });
+        await goTo(bot, sdk, cowRow, 4);
+        const cow = sdk.findNearbyNpc(/^cow$/i, { reachable: true }) ?? sdk.findNearbyNpc(/^cow$/i);
+        if (!cow) throw new Error(`no live cow near the spawn at (${cowRow.x},${cowRow.z})`);
+        const milkOpt = (cow.optionsWithIndex ?? []).find(o => /^milk$/i.test(o.text));
+        if (milkOpt) await bot.interactNpc(cow, milkOpt.opIndex).catch(() => null);
+        else await useItemOnNpc(bot, sdk, /^bucket$/i, /^cow$/i);
+        await sdk.waitForCondition((st: any) => (st?.inventory ?? []).some((i: any) => /^bucket of milk$/i.test(i.name)), 10000).catch(() => {});
+        if (countItem(sdk, /^bucket of milk$/i) === 0) throw new Error(`milking gave no milk: ${recentMessages(sdk, 3).join(' | ')}`);
+        await step(2, 'milked a cow');
+    }
+
+    // --- egg: a map-placed ground item at the chicken farm --------------------------
+    if (countItem(sdk, /^egg$/i) === 0) {
+        const eggRow = placed('obj', /^egg$/, { x: 3229, z: 3299 }, { level: 0 });
+        await goTo(bot, sdk, eggRow, 1);
+        if (!(await pickUp(bot, sdk, /^egg$/i))) throw new Error(`no egg at the index spawn (${eggRow.x},${eggRow.z}); taken by someone - it respawns`);
+        await step(3, `picked up an egg at (${eggRow.x},${eggRow.z})`);
+    }
+
+    // --- stage 3: pot of flour (grain -> hopper L2 -> controls L2 -> flour bin L0) -----
+    // Every target here is map-placed, so it comes from the world index, not a scan
+    // (scripts/world-index.ts). The first version "could not find the windmill" because the
+    // hopper is on L2 of the Lumbridge mill at (3166,3307): inside the box scout.ts had walked,
+    // invisible from the ground floor. Mechanics from general_use/scripts/windmills.rs2:
+    // grain-on-hopper sets %hopper_full, Operate on the controls moves it to %flour, and the
+    // L0 bin's Empty (needs an empty pot) turns one %flour into a pot of flour.
+    if (countItem(sdk, /^pot of flour$/i) === 0) {
+        if (!hasItemCarried(sdk, /^pot$/i)) {
+            // The Lumbridge kitchen has a map-spawned pot next to the Cook.
+            const potRow = placed('obj', /^pot_empty$/, COOK, { level: 0 });
+            await goTo(bot, sdk, potRow, 1);
+            if (!(await pickUp(bot, sdk, /^pot$/i))) throw new Error(`no pot: index has one at (${potRow.x},${potRow.z}) but pickup failed`);
+        }
+        const MILL = { x: 3166, z: 3306 };
+        const hopperRow = placed('loc', /^hopper_lumbridge$/, MILL, { level: 2 });
+        const controlsRow = placed('loc', /^hopper controls$/i, MILL, { level: 2, radius: 4 });
+        const binRow = placed('loc', /^millbase$/, MILL, { level: 0, radius: 4 });
+        const ladder = (level: number) => placed('loc', /^ladder$/i, MILL, { level, radius: 6 });
+        const wheatRow = placed('loc', /^wheat$/, MILL, { level: 0 });
+
+        // The quest needs one flour; a bin may already hold some from an earlier run (%flour is
+        // a player var), so try the bin first when we are on the ground floor.
+        const tryBin = async () => {
+            if (here(sdk).level !== 0) return false;
+            await goTo(bot, sdk, binRow, 1);
+            const live = liveLocAt(sdk, binRow, /^flour bin$/i);
+            const rejectedBefore = (sdk.getState() as any)?.opFeedback?.opRejectedCount ?? 0;
+            const ok = await useLoc(bot, sdk, binRow, /^empty$/i);
+            const rejected = ((sdk.getState() as any)?.opFeedback?.opRejectedCount ?? 0) - rejectedBefore;
+            console.log(`[quest] flour bin live=${live?.id}@(${live?.x},${live?.z}) ops=${JSON.stringify(live?.options)} interact=${ok} rejected+${rejected}`);
+            await sdk.waitForCondition((st: any) => (st?.inventory ?? []).some((i: any) => /^pot of flour$/i.test(i.name)), 6000).catch(() => {});
+            console.log(`[quest] flour bin: ${recentMessages(sdk, 2).join(' | ')}`);
+            return countItem(sdk, /^pot of flour$/i) > 0;
+        };
+
+        // Floor-aware: a session can end (and resume) on any floor of the mill, and the hopper
+        // can already hold grain from an interrupted run (%hopper_full is a player var).
+        const toFloor = async (target: number) => {
+            for (let guard = 0; guard < 4 && here(sdk).level !== target; guard++) {
+                const lvl = here(sdk).level;
+                await climb(bot, sdk, ladder(lvl), lvl < target ? /^climb-up$/i : /^climb-down$/i);
+            }
+            if (here(sdk).level !== target) throw new Error(`could not reach mill floor L${target} (on L${here(sdk).level})`);
+        };
+        const pickGrain = async () => {
+            await toFloor(0);
+            await goTo(bot, sdk, wheatRow, 1);
+            const live = liveLocAt(sdk, wheatRow, /^wheat$/i) ?? sdk.findNearbyLoc(/^wheat$/i, { reachable: true });
+            if (!live) throw new Error(`no live wheat near (${wheatRow.x},${wheatRow.z})`);
+            await bot.interactLoc(live, /pick/i).catch(() => null);
+            await sdk.waitForCondition((st: any) => (st?.inventory ?? []).some((i: any) => /^grain$/i.test(i.name)), 8000).catch(() => {});
+            if (countItem(sdk, /^grain$/i) === 0) throw new Error(`picking wheat gave no grain: ${recentMessages(sdk, 3).join(' | ')}`);
+            await step(4, `picked grain at (${wheatRow.x},${wheatRow.z})`);
+        };
+        const milled = /grain slides down the chute|flour bin downstairs is (now )?full/i;
+        const emptyHopper = /operate the empty hopper/i;
+        const operate = async (): Promise<'milled' | 'empty'> => {
+            await toFloor(2);
+            if (countItem(sdk, /^grain$/i) > 0) {
+                const filled = await useItemOnLocAt(bot, sdk, /^grain$/i, hopperRow);
+                await sdk.waitForTicks(2).catch(() => {});
+                console.log(`[quest] grain on hopper: ${filled} | ${recentMessages(sdk, 1).join(' | ')}`);
+            }
+            // The controls answer after a walk + p_arrivedelay; poll for the server's message
+            // instead of a fixed wait (3 ticks was too short and read as "did not mill"). A
+            // click straight after the grain-in-hopper animation can be dropped, so re-click.
+            const since = messagesSince(sdk);
+            const fresh = () => since().join(' | ');
+            let op = false;
+            for (let attempt = 0; attempt < 3 && !milled.test(fresh()) && !emptyHopper.test(fresh()); attempt++) {
+                op = await useLoc(bot, sdk, controlsRow, /^operate$/i);
+                for (let i = 0; i < 10 && !milled.test(fresh()) && !emptyHopper.test(fresh()); i++) await sdk.waitForTicks(1).catch(() => {});
+            }
+            console.log(`[quest] operate controls (ok=${op}): ${fresh()}`);
+            if (milled.test(fresh())) return 'milled';
+            if (emptyHopper.test(fresh())) return 'empty';
+            throw new Error(`hopper controls gave no recognisable answer: ${fresh()}`);
+        };
+
+        await toFloor(0);
+        if (!(await tryBin())) {
+            let r = await operate();
+            if (r === 'empty') {
+                await pickGrain();
+                r = await operate();
+                if (r === 'empty') throw new Error('hopper still empty after adding grain');
+            }
+            await toFloor(0);
+            if (!(await tryBin())) throw new Error(`flour bin gave no flour: ${recentMessages(sdk, 3).join(' | ')}`);
+        }
+        await step(5, 'milled grain into a pot of flour');
     }
 
     // --- stage 4: hand in ------------------------------------------------------------

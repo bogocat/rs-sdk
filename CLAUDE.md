@@ -96,6 +96,23 @@ how to do something, don't blame the game, blame your assumptions and keep inves
 
 After filing the bug, keep working on your goal!
 
+## Look it up before you scout (bogocat fork)
+
+The server's content is in this repo, and it is the spec. Before walking around looking for
+something, or guessing a dialog option, read the data:
+
+- **Where is X?** `bun scripts/world-index.ts '<regex>' [--type loc|npc|obj] [--near x,z]
+  [--radius n] [--level n]` lists every map-placed loc, NPC spawn and ground item with world
+  coords and floor (L0-L3). Basements are a separate region (z > 6400) on L0. Scouting is only
+  for things that move or are script-spawned (`npc_add`).
+- **What does it do / which option advances it?** Read the `.rs2` under
+  `server/content/scripts/` (`[opnpc1,<npc>]`, `[oploc1,<loc>]`, `[opobj3,<obj>]`,
+  `~p_choiceN(...)`). Quest dialog paths are exact strings there; take them with
+  `talkPath()` in `bots/_template/quest-lib.ts`, never keyword scoring.
+- **Did it work?** Only the server's effect counts: inventory/xp delta, the quest journal
+  (`questState`), or a game message. `bot.*` returning `success:false` ("Nothing happened")
+  while the effect landed has been observed; so has the reverse.
+
 ## Session Workflow
 
 This is a **persistent character** - you don't restart fresh each time. The workflow is:

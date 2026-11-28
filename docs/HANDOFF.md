@@ -21,7 +21,7 @@ Two worlds are in play:
 | **community** | `rs-sdk.maxbittker.com` (moved from `rs-sdk-demo.fly.dev`) | the one canonical character, `bogocat` | board is `ORDER BY total_level DESC, playtime ASC` → **levels per logged-in tick** |
 | **local** | tower, `scripts/local-world.sh` (engine `:8888`, gateway `127.0.0.1:7780`) | 21 accounts, free to abuse | wall-clock progress; this is the lab |
 
-## 2. Start here (five commands)
+## 2. Start here (six commands)
 
 ```bash
 cd /root/projects/rs-sdk
@@ -30,6 +30,7 @@ bun scripts/status.ts w19                    # one bot: levels, last batch, hisc
 bash scripts/watch.sh                        # live one-line-per-action trace
 bun scripts/supervise.ts w19 --sessions 3    # run the supervisor (plan.json → batch → verify)
 bun scripts/cost.ts w19 --session <pi-log>   # runtime vs authoring cost, break-even
+bun scripts/world-index.ts hopper --near 3166,3306   # where is anything the map places (coords + floor)
 ```
 
 Watch a bot in a browser: **http://10.89.97.10:8888/vanilla** → New User → walk to Lumbridge
@@ -63,9 +64,9 @@ trees (~3220,3230) or the quiet spot (3095,3260).
 | `survival.ts` | ✅ | shared helper: eat → fight adjacent → 30% hard floor; jitter + phase-align |
 | `scout.ts` | ✅ | reports trees/NPCs/locs/**ground items** at candidate tiles — how the real chicken/wheat fields were found |
 | `throughput.ts` | ✅ | capacity probe: 380 act/s at 8 bots, engine 58% of one core |
-| `quest-lib.ts` | ✅ | quest framework: ledger, **guarded dialog clicks**, intent scoring, journal oracle, area seek |
-| `quest_cooks.ts` | ◐ | 3/5 stages (accept, milk, egg) — blocked on the unfound windmill |
-| `quest_ghost.ts` | ◐ | 4/5 stages (accept, amulet, coffin, basement) — blocked on the skull's location |
+| `quest-lib.ts` | ✅ | quest framework: ledger, journal oracle, guarded dialog clicks, **`talkPath` (exact rs2 option strings)**, **world-index helpers** (`placed`/`goTo`/`useLoc`/`useItemOnLocAt`/`climb`), `messagesSince` cursor |
+| `quest_cooks.ts` | ✅ | **complete from a fresh account in one session** (`w23`, ~3 min; Cooking +7,500, 1 QP) |
+| `quest_ghost.ts` | ✅ | **complete from a fresh account in one session** (`w22`, ~3 min; Prayer +28,125, 1 QP) |
 | `dialog_probe.ts` | 🔧 | instrument: prints each dialog page's options+indices, click result, journal before/after |
 | `eatprobe.ts`, `invprobe.ts` | 🔧 | diagnostics |
 
@@ -73,7 +74,9 @@ trees (~3220,3230) or the quiet spot (3095,3260).
 always logs out, per-run status, trace, `SCRIPT_TIMEOUT`), `new-bot.sh` (account + tutorial skip),
 `fleet.sh` (N bots concurrently, spot spreading, resource sampling), `supervise.ts` (plan.json →
 task → ledger → escalation → `--unblock`), `status.ts`, `watch.sh`, `trace.ts` (integrity check),
-`ab-gateway.sh`, `cost.ts`, `quests.ts` (quest ladder ranked by levels gained).
+`ab-gateway.sh`, `cost.ts`, `quests.ts` (quest ladder ranked by levels gained), **`world-index.ts`** (every
+map-placed loc/NPC spawn/ground item with world coords + floor, from `server/content`; 100k rows,
+0.5 s build, cached in `runs/world-index.json`).
 
 **Fleet state:** 21 accounts, all members (the engine auto-upgrades on a members world), all off
 Tutorial Island. Levels range 28→221. Supervisor ledger: 28 sessions, 13 pass / 15 fail, 310
@@ -110,19 +113,50 @@ levels, 243k xp. `bogocat` on the community board: **total level 93, rank 22,053
    races. Cost is exact: N/2 extra ticks per action.
 9. **Members areas are open** — `LoginServer.ts:514-518` upgrades the account when the world is
    members, and both our worlds are.
-10. **Runtime is $0**, authoring was **$1.49** for the whole hive (~$0.005/level). LLM-in-the-loop
+10. **Look it up before you scout.** Both quest "blockers" were answered by data already in
+    the repo: the mill's hopper is at (3166,3307) on **floor 2** (inside the box we had
+    scanned from the ground), the skull is a map-placed ground item at (3120,9567). Query
+    `bun scripts/world-index.ts`, read the quest's `.rs2` for the exact dialog branches, then
+    write the program. Recipe: `docs/HERO-QUESTS.md` ("The recipe").
+11. **Published state lags actions, and clicks during an animation are dropped.** Wait for the
+    changed thing (new dialog page, loc swap, game message via `messagesSince`), retry on a
+    missing effect, and judge by effect: `interactLoc` reported "Nothing happened" on a flour
+    bin that had just filled the pot.
+12. **Runtime is $0**, authoring was **$1.49** for the whole hive (~$0.005/level). LLM-in-the-loop
     alternatives run 0.9–4.1 xp/tick at $0.002–0.027 per 1k xp; our scripts do 24–88 xp/tick for $0.
 
 ## 6. Known bugs / blockers, with the exact next step
 
 | # | blocker | evidence | next step |
 | --- | --- | --- | --- |
-| 1 | **Ghost quest: the skull** | ladder lands at (3104,9576); entry room has Ladder/Statue/Bed/Door only; `ghostskull` has **no spawning script** → it is a map-placed object | explore past the basement door (Door@7 from the entry room), scan `findGroundItem(/skull/i)`; the `Altar slab` loc exists deeper |
-| 2 | **Cook's Assistant: the mill** | no `Hopper`/`Windmill`/`Flour bin` loc in (3150-3245, 3290-3370); wheat field is at (3205-3230, 3340-3355) | scan further north/east (Varrock side) or switch the first hero to Tree Gnome Village (6 choppable logs) |
+| 1 | ~~Ghost quest: the skull~~ | **RESOLVED** — skull at (3120,9567) from the world index; complete on `w21`, `w22` | — |
+| 2 | ~~Cook's Assistant: the mill~~ | **RESOLVED** — hopper on L2 at (3166,3307); complete on `w21`, `w23` | — |
+| 2b | **Supervisor verdict is one bit** | `supervise.ts:349` `effectProven = xp > 0`: ~half the 15 FAILs made real xp (`w17` chopburn FAIL at 34k xp), their `xpPerTick` is never recorded, and a PASS at 0.41 xp/tick counts | split into `{progressed, aborted_reason}`; record xp/tick for every session; count only "no progress" toward the 3-strike block |
+| 2c | **Quests are not supervisor tasks yet** | quests run by hand via `batch.sh` | add `quest_*` tasks to `plan.json` gated on `questState != complete`; precondition = items the rs2 needs |
 | 3 | **Food quantity** | 3 cooked shrimp vs 21+ HP of spider damage | `FOOD_TARGET=10`, relight the campfire when it expires (fire loc vanishes mid-batch) |
 | 4 | **Hivemind is designed, not built** | `docs/COLLABORATION.md` | build the **axe mule**: two bots, one trade, verify on the receiver; then the quartermaster |
 | 5 | **`BUILD_VERIFY=false` still needed** | PR #75 fixed `.loc`, `.obj` still mismatches our content | regenerate the content pack or complete the #75 approach for `.obj` |
 | 6 | **Snapshot/branch hygiene** | merged branches `pr-54/74/75/108/117/118/131`, `cherry/prs`, `quest-state` | deleted at handoff (verify with `git branch`) |
+
+## 6b. How to work in this repo (for the next agent)
+
+The pattern that cost the most time on 2026-11-28 was **concluding from a check that could not
+have answered the question**: "no windmill" from a ground-floor scan, "milk unimplementable"
+from grepping an old config, "spoke to Aereck" from a ledger stage, "quest blocked" from a
+stale dialog page. Every one was settled in minutes once the server's own data was read.
+So, in order:
+
+1. **Data first.** `bun scripts/world-index.ts '<name>' --near x,z` for anything map-placed;
+   the `.rs2` under `server/content/scripts/` for what an op does and which dialog branch
+   advances. Walk-and-scan (`scout.ts`, `seek`) only for things that move or are spawned.
+2. **Instrument before you program** a new kind of interaction (`dialog_probe.ts` is the
+   model), and log the server's messages (`messagesSince`) at every step.
+3. **Gate on observable state** (inventory, journal, floor, xp), not on ledger stage numbers.
+4. **Done = a fresh account, one session, the reward oracle moved.** A resumed bot hides
+   first-run bugs.
+5. **Before you write "impossible"/"absent" anywhere** (a doc, a `blockQuest` reason, a
+   comment), name the check that would have found it if it existed. If that check wasn't run,
+   the claim isn't evidence.
 
 ## 7. Upstream contributions worth making
 

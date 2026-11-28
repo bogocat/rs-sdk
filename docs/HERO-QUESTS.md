@@ -106,7 +106,7 @@ and what it found out the hard way:
 | bucket of milk | ✅ works — **item-on-NPC** (`use bucket on Cow`). Worth recording: this content's cow is named `Cow`, and grepping the unpacked npc config for a `Milk` option returns nothing, which made me wrongly conclude the step was unimplementable. The live interaction accepts the bucket. **Lesson: verify the interaction, not the config.** |
 | egg | eggs and chickens are at **(3220-3240, 3290-3300)** — the wiki's "northeast of Lumbridge" note is roughly 40 tiles off on this map; the scout found them |
 | wheat | field at **(3205-3230, 3340-3355)**; **dark wizards (level 20+) patrol the north edge** — a real hazard for a 10 HP account |
-| windmill / hopper / bin | **not found yet** — scanned (3150-3230, 3290-3360); no `Hopper`/`Windmill`/`Flour bin` loc appeared. Likely further north/east of the field, or the loc names differ. This is the one blocking step for Cook's Assistant |
+| windmill / hopper / bin | ~~not found~~ **resolved** — it was on L2 inside the scanned box; see "Both stage-0 quests complete" below |
 | hand-in | not reached |
 
 Consequence for the ladder: Cook's Assistant is a *bad* first quest on this build — not because
@@ -190,3 +190,61 @@ obtained and worn, coffin opened, ghost spoken to, and the ladder descended into
 Tower basement (3104, 9576). Remaining: locate the `ghostskull` — it is a map-placed object with
 no spawning script, so it has to be found in the basement rooms beyond the first door (the altar
 slab loc exists; the skull was not in the entry room).
+
+## Both stage-0 quests complete — and how the next one should be written (2026-11-28, late)
+
+**Result.** `quest_cooks.ts` and `quest_ghost.ts` each complete from a **fresh account in one
+session** (`w23` Cook's Assistant, `w22` Restless Ghost, ledger `attempts: 1`, ~3 min each),
+confirmed by three independent oracles: the journal reads `complete`, quest points move, and
+the reward xp lands (Cooking +7,500 = 300×25, Prayer +28,125 = 1,125×25 — this world runs
+`xpRate: 25`). `w21` finished both too, resuming from its old partial state.
+
+**What unblocked them was not more scouting — it was reading data already in the repo.**
+Both "blockers" in the table above were answered by `server/content` in seconds:
+
+| blocker | what we believed | what the data says |
+| --- | --- | --- |
+| the windmill | not in (3150-3245, 3290-3370) | hopper `hopper_lumbridge` at **(3166,3307) L2**, controls (3166,3305) L2, flour bin (3166,3307) **L0**, ladder chain at (3164,3307) L0→L1→L2. Inside the scanned box, two floors up. Wheat is right outside at (3160,3300) — not the wizard-guarded field |
+| the skull | "search the altar" somewhere in the basement | `ghostskull` is a **map-placed ground item** at **(3120,9567) L0**, `[opobj3,ghostskull]` = Take, 16 tiles from the basement ladder. Taking it below stage 3 only says "That skull looks scary"; at stage 3 it spawns a level-13 skeleton (we climb out instead of fighting at 10 HP) |
+| the "altar" | a separate loc | it is the **opened coffin**: `shutghostcoffin` → `loc_change(restless_ghost_altar)` for 300 ticks. Skull-on-shut-coffin says "Maybe I should open it first" |
+| Aereck / ghost dialog | keyword scoring | exact branches: Aereck `"I'm looking for a quest!"`; Urhney `"Father Aereck sent me…"` → `"He's got a ghost haunting…"`; ghost `"Yep, now tell me what the problem is."` (the only branch that sets `spoken_ghost`). Keyword scoring had `no` in `prefer`, which matches the ghost's dead-end `"No, you sound like you're speaking nonsense"` |
+| milk | "unimplementable" | cows offer `Milk` (PR #118). The stale block message is gone |
+
+### The recipe (do this for every new quest)
+
+1. **Read the quest's rs2** (`server/content/scripts/quests/quest_<id>/` plus the NPCs' area
+   scripts): the varp stages (`*.constant`), each `~p_choiceN(...)` on the path, what each op
+   does, what spawns (`npc_add`), what changes (`loc_change`). Write the stage list *from
+   the varp*, not from the wiki.
+2. **Resolve every map-placed target** with `bun scripts/world-index.ts` (or `placed()` in
+   code): coords **and floor**. Only script-spawned NPCs and moving animals need live search.
+3. **Write the program with the index helpers** in `quest-lib.ts`:
+   `placed()` → `goTo()` / `useLoc()` / `useItemOnLocAt()` / `climb()` (proves the floor
+   changed; retries a dropped click) / `talkPath()` (exact option strings; waits for the page
+   to change; stops on an unplanned choice instead of guessing) / `messagesSince()` (a
+   cursor over game messages — the server's own account of what an op did).
+4. **Gate steps on observable state** — inventory for items, journal for started/complete,
+   floor for position — and use the ledger for evidence/resume only. Stage-number gates went
+   wrong both ways.
+5. **Prove it on a fresh account in one session** before calling it done (the promotion rule
+   in `AGENT-DESIGN.md`). Resume-only success hides first-run bugs: `talkPath` passed on a
+   resumed bot and failed on a fresh one.
+
+### Things the SDK does that will bite the next quest
+
+- **Published state lags an action by 1+ ticks** — dialog pages, loc swaps (`loc_change`),
+  messages. Wait for the *changed* thing (`waitForNewPage`, "coffin shows Close", message
+  cursor), never re-read immediately and never sleep a fixed count.
+- **A click during a previous action's animation/arrive-delay is dropped silently** (ladder
+  right after the hopper controls, controls right after the grain). Retry on the absence of
+  the effect.
+- **`bot.interactLoc` can report `success:false` ("Nothing happened") when the effect did
+  land** (flour bin: pot filled). Judge by inventory/messages.
+- **`gameMessages` is a capped buffer** — index-based "new since" marks break once it
+  fills; key on `observationId`.
+
+### Next quests (unchanged ranking, now cheaper to build)
+
+Tree Gnome Village (+10, 6 logs) and Fight Arena (+13, combat) are the next ladder rungs;
+Doric's Quest / Sheep Shearer / Imp Catcher are stage-0 QP fillers that should each be
+~1 hour with the recipe above. Waterfall (+22) is the first real prize.

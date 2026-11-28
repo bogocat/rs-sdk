@@ -9,15 +9,19 @@ import {
     countItem,
     getProgress,
     hasItem,
-    interactLoc,
-    pickUp,
     saveProgress,
-    seek,
     startProgress,
-    talkTo,
-    talkUntil,
     waitForNpc,
-    useItemOnLoc,
+    hasItemCarried,
+    placed,
+    here,
+    goTo,
+    useLoc,
+    useItemOnLocAt,
+    liveLocAt,
+    climb,
+    talkPath,
+    recentMessages,
 } from './quest-lib';
 
 // The Restless Ghost — the first *completable* hero quest (docs/HERO-QUESTS.md step 2b).
@@ -35,22 +39,10 @@ const QUEST = 'restless_ghost';
 const BOT = process.env.BOT_USERNAME ?? 'bot';
 const REWARD_XP = 1125;
 
-// Father Aereck / Father Urhney coordinates come from wiki/npcs/*.md (the quest page only says
-// "Lumbridge chapel" and "swamp"). The graveyard coffin, the ladder and the altar are found by
-// scanning around those anchors, because the loc names differ between content revisions.
+// Anchors only: every target is resolved through the world index (scripts/world-index.ts),
+// nearest to these points. The NPC spawns are Aereck (3244,3206) and Urhney (3235,3153).
 const CHAPEL = { x: 3244, z: 3206 };
 const URHNEY = { x: 3235, z: 3153 };
-const GRAVEYARD = [
-    { x: 3244, z: 3200 },
-    { x: 3248, z: 3196 },
-    { x: 3240, z: 3203 },
-];
-// Wizard's Tower is "south of Draynor Village"; the basement is reached by a ladder.
-// Scouted 2026-11-28: the tower is at (3105,3160) with a Ladder@4 and Staircase@5 indoors.
-const WIZARD_TOWER_TOWN = [
-    { x: 3105, z: 3160 },
-    { x: 3110, z: 3170 },
-];
 
 await runScript(async ({ bot, sdk }) => {
     const s0 = sdk.getState();
@@ -81,131 +73,162 @@ await runScript(async ({ bot, sdk }) => {
     console.log(`[ghost] start at stage ${progress.stage}, amulet=${countItem(sdk, /ghostspeak/i)}, skull=${countItem(sdk, /skull/i)}`);
 
     // --- stage 0: accept from Father Aereck -----------------------------------------
-    // Deliberately NOT gated on the ledger. A previous run recorded "spoke to Aereck" while
-    // taking a lore branch that never sets %prieststart, so trusting the ledger skipped the
-    // only step that starts the quest and every later step failed for an unrelated-looking
-    // reason. Re-talking is one dialog and is safe when already started: the server switches
-    // to the "already started" branch.
-    {
-        const walk = await bot.walkTo(CHAPEL.x, CHAPEL.z, 3, { timeout: 90_000 });
-        if (!walk.success) throw new Error(`cannot reach the Lumbridge chapel: ${walk.message}`);
-        // Aereck's first page is "Who's Saradomin?" / "Nice place you've got here." /
-        // "I'm looking for a quest!" - only the last one sets %prieststart. An earlier run
-        // picked the lore branch (because "who" scored as a positive keyword) and left the
-        // quest var at 0, which made every later step fail for an unrelated-looking reason.
-        // Prefer must therefore name the quest intent explicitly, and it has to sit in the
-        // OPTIONS argument - a copy of it inside the callback is unreachable code.
-        const talk = await talkUntil(bot, sdk, /father aereck/i, () => {
-            const msgs = (sdk.getState()?.gameMessages ?? []).slice(-12).map((m: any) => m.text).join(' ');
-            return /urhney|swamp/i.test(msgs);
-            // One conversation only: re-talking after the var is set switches Aereck to his
-            // "already started" branch, which re-asks a lore question and pollutes the trace.
-        }, { maxTries: 1, prefer: /quest|job|ghost|urhney|help|problem/i });
-        console.log(`[ghost] aereck dialog: ${JSON.stringify(talk.texts)}`);
-        await step(1, 'spoke to Father Aereck');
+    // Exact branch from areas/area_lumbridge/scripts/father_aereck.rs2: option 3 of a
+    // p_choice3, "I'm looking for a quest!", is the only path that sets %prieststart = 1.
+    // The first version used keyword scoring, which picked "Who's Saradomin?" (it contains
+    // "who") and left the quest unstarted while the ledger said "spoke to Aereck". The
+    // journal is the authority on whether this already happened.
+    if (journal.status === 'not_started') {
+        await goTo(bot, sdk, placed('npc', /^father_aereck$/, CHAPEL), 3);
+        const talk = await talkPath(bot, sdk, /father aereck/i, [/^i'm looking for a quest/i]);
+        console.log(`[ghost] aereck: taken=${JSON.stringify(talk.taken)} unmatched=${JSON.stringify(talk.unmatched)}`);
+        await sdk.waitForTicks(2).catch(() => {});
+        const now = questState(sdk, /restless ghost/i).status;
+        if (now !== 'in_progress') throw new Error(`Aereck conversation did not start the quest (journal: ${now})`);
+        await step(1, 'journal: in_progress after "I\'m looking for a quest!"');
     }
 
     // --- stage 1: Ghostspeak amulet from Father Urhney -------------------------------
-    // Gated on the LEDGER, not on item presence. The amulet is worn after stage 2, and
-    // presence checks are unreliable across a death or takeover (the client can miss an
-    // equipped item), which made the bot re-run this conversation and block itself even
-    // though it had the amulet on. The ledger is the durable record.
-    if (!hasItem(sdk, /ghostspeak/i) && progress.stage < 2) {
-        // Urhney lives indoors: arrive, open the door, step in. Interacting through a closed
-        // door is rejected in a way that reads as "no NPC here".
-        const walk = await bot.walkTo(URHNEY.x, URHNEY.z, 3, { timeout: 90_000 });
-        if (!walk.success) throw new Error(`cannot reach Father Urhney (${URHNEY.x},${URHNEY.z}): ${walk.message}`);
-        await interactLoc(bot, sdk, /^door$/i, /open/i).catch(() => false);
-        const inside = await bot.walkTo(URHNEY.x, URHNEY.z, 1, { timeout: 30_000 }).catch(() => ({ success: false }));
-        console.log(`[ghost] stepped inside: ${inside.success}`);
+    // father_urhney.rs2: at %prieststart=1 the branch is "Father Aereck sent me to talk to
+    // you." then "He's got a ghost haunting his graveyard." (sets spoken_urhney, gives the
+    // amulet). If the amulet was lost later, the branch is "I've lost the amulet.".
+    // Evidence is the amulet itself, worn or carried (hasItem covers both).
+    if (!hasItem(sdk, /ghostspeak/i)) {
+        const urhney = placed('npc', /^father_urhney$/, URHNEY);
+        // He lives in a shack; walkTo opens doors on the way, and waitForNpc covers the
+        // tick or two before an indoor NPC is published.
+        await goTo(bot, sdk, urhney, 1);
         await waitForNpc(sdk, /father urhney/i);
-
-        // His real branches are option 3 of a p_choice3 ("Father Aereck sent me to talk to
-        // you." / "I've lost the amulet."), which is exactly the index the raw
-        // sendClickDialog() path could not click. clickDialogText() uses the guarded click.
-        const talk = await talkUntil(bot, sdk, /father urhney/i, () => hasItem(sdk, /ghostspeak/i), {
-            maxTries: 4,
-            prefer: /amulet|lost|aereck|sent|ghost|graveyard/i,
-        });
-        console.log(`[ghost] urhney dialog (${talk.tries} tries): ${JSON.stringify(talk.texts.slice(-6))}`);
+        const talk = await talkPath(bot, sdk, /father urhney/i, [
+            /^(father aereck sent me to talk to you|i've lost the amulet)/i,
+            /^he's got a ghost haunting his graveyard/i,
+        ]);
+        console.log(`[ghost] urhney: taken=${JSON.stringify(talk.taken)} unmatched=${JSON.stringify(talk.unmatched)}`);
+        await clearUi(bot, sdk);
+        // "I've lost the amulet." hands it over with no second choice, so a 1-step path is ok.
         if (!hasItem(sdk, /ghostspeak/i)) {
             const st = sdk.getState();
-            console.log(
-                `[ghost] diagnostic pos=(${st?.player?.worldX},${st?.player?.worldZ}) npcs=${JSON.stringify((st?.nearbyNpcs ?? []).map((n: any) => `${n.name}@${n.distance}`).slice(0, 6))}`
-            );
-            blockQuest(BOT, QUEST, 'Father Urhney did not hand over the ghostspeak amulet');
+            console.log(`[ghost] diagnostic pos=(${st?.player?.worldX},${st?.player?.worldZ}) npcs=${JSON.stringify((st?.nearbyNpcs ?? []).map((n: any) => `${n.name}@${n.distance}`).slice(0, 6))}`);
             throw new Error('no ghostspeak amulet after talking to Father Urhney');
         }
         await step(2, 'received the ghostspeak amulet');
-    } else if (progress.stage < 2) {
-        // It may already be worn from an earlier session; record the fact rather than
-        // re-running the conversation (which now only offers joke branches).
-        await step(2, 'already carrying the ghostspeak amulet');
     }
 
-    // --- stage 2: equip amulet, speak to the ghost -----------------------------------
-    if (countItem(sdk, /skull/i) === 0 || progress.stage <= 2) {
-        if (!hasItem(sdk, /ghostspeak/i)) {
-            const inv = (sdk.getState()?.equipment ?? []).some(i => /ghostspeak/i.test(i.name));
-            if (!inv) throw new Error('ghostspeak amulet is missing from inventory and equipment');
-        } else {
-            const eq = await bot.equipItem(/ghostspeak/i).catch(() => null);
-            console.log(`[ghost] equip amulet: success=${!!eq?.success}`);
+    // --- stages 2-4, rebuilt from the server script (quest_priest/scripts/*.rs2) -------
+    // Facts the rs2 settles, replacing three wrong guesses in the first version:
+    //   - the ghost is script-spawned (npc_add at 0_50_49_49_58 = (3249,3194)) when the coffin
+    //     is opened or searched; it only talks sense with the amulet WORN;
+    //   - the only branch that sets %prieststart = spoken_ghost (3) is
+    //     "Yep, now tell me what the problem is." (-> priest_ghost_certain_task). Keyword
+    //     scoring with `no` in prefer could pick "No, you sound like you're speaking nonsense";
+    //   - the skull is a map-placed GROUND ITEM (obj 553 at (3120,9567) L0, `[opobj3,ghostskull]`),
+    //     not an altar search. Taking it below stage 3 only shows "That skull looks scary";
+    //     at stage 3 it spawns a level-13 skeleton at (3120,9565);
+    //   - the "altar" is the OPENED coffin (loc_change shutghostcoffin -> restless_ghost_altar,
+    //     300 ticks); the hand-in is skull-on-open-coffin, and using it on the shut one only
+    //     says "Maybe I should open it first."
+    const coffinRow = placed('loc', /^shutghostcoffin$/, CHAPEL, { level: 0 });
+    const towerLadderDown = placed('loc', /^wizards_tower_laddertop$/, { x: 3104, z: 3162 }, { level: 0 });
+    const basementLadderUp = placed('loc', /^wizards_tower_ladder$/, { x: 3104, z: 9576 }, { level: 0 });
+    const skullRow = placed('obj', /^ghostskull$/, { x: 3104, z: 9576 }, { level: 0 });
+    const inBasement = () => here(sdk).z > 6400;
+    const eatIfHurt = async () => {
+        const p = sdk.getState()?.player;
+        if (p && p.hp <= Math.max(3, Math.floor(p.maxHp / 2))) {
+            const food = (sdk.getState()?.inventory ?? []).find(i => /^(shrimps|bread|cooked .*|anchovies|trout|meat)$/i.test(i.name));
+            if (food) {
+                await bot.eatFood(food).catch(() => null);
+                console.log(`[ghost] ate ${food.name} at hp ${p.hp}/${p.maxHp}`);
+            }
         }
-        const coffin = await seek(bot, sdk, GRAVEYARD, s => s.findNearbyLoc(/coffin/i, { reachable: true }) ?? s.findNearbyLoc(/coffin/i));
-        if (!coffin) throw new Error('no coffin loc found in the graveyard behind the chapel');
-        // The coffin is opened (or searched) before the ghost will talk.
-        const optText = (coffin.optionsWithIndex ?? []).map(o => o.text).join(', ');
-        console.log(`[ghost] coffin options: ${optText}`);
-        const opened = await interactLoc(bot, sdk, /coffin/i, /open|search/i).catch(() => false);
-        console.log(`[ghost] opened coffin: ${opened}`);
-        const talk = await talkUntil(bot, sdk, /restless ghost|ghost/i, () => false, {
-            maxTries: 1,
-            prefer: /skull|wizard|help|yes|no/i,
-        });
-        console.log(`[ghost] ghost dialog: ${JSON.stringify(talk.texts.slice(0, 8))}`);
-        // The ghost's dialog is the evidence here: it only mentions the stolen skull once the
-        // quest is in progress and the amulet is worn.
-        const mentioned = talk.texts.some(t => /skull|wizard/i.test(t));
-        if (!talk.ok || !mentioned) {
-            console.log('[ghost] ghost did not describe the skull — continuing anyway, the altars step will prove it');
+    };
+
+    const ensureAmuletWorn = async () => {
+        const worn = (sdk.getState()?.equipment ?? []).some((i: any) => /ghostspeak/i.test(i.name));
+        if (worn) return;
+        if (!hasItemCarried(sdk, /ghostspeak/i)) throw new Error('ghostspeak amulet neither worn nor carried');
+        const eq = await bot.equipItem(/ghostspeak/i).catch(() => null);
+        console.log(`[ghost] equip amulet: ${!!eq?.success}`);
+    };
+
+    const openCoffin = async () => {
+        await goTo(bot, sdk, coffinRow, 2);
+        const isOpen = () => (liveLocAt(sdk, coffinRow, /^coffin$/i)?.options ?? []).some((o: string) => /^close$/i.test(o));
+        if (isOpen()) return;
+        await useLoc(bot, sdk, coffinRow, /^open$/i);
+        // "You open the coffin." arrives before the published loc list shows the swapped
+        // loc (restless_ghost_altar, ops Close/Search). Acting on the stale shut coffin makes
+        // the skull hand-in fail silently, so wait for the swap to be observable.
+        for (let i = 0; i < 12 && !isOpen(); i++) await sdk.waitForTicks(1).catch(() => {});
+        if (!isOpen()) throw new Error('coffin did not become open (no Close option observed)');
+    };
+
+    const speakToGhost = async () => {
+        if (inBasement()) await climb(bot, sdk, basementLadderUp, /climb-up/i);
+        await ensureAmuletWorn();
+        await openCoffin();
+        const ghost = await waitForNpc(sdk, /restless ghost/i, 15);
+        if (!ghost) throw new Error('opened the coffin but no Restless ghost appeared');
+        const talk = await talkPath(bot, sdk, /restless ghost/i, [/^yep, now tell me what the problem is/i]);
+        console.log(`[ghost] ghost dialog: taken=${JSON.stringify(talk.taken)} unmatched=${JSON.stringify(talk.unmatched)}`);
+        // Already at stage 3, the ghost has no choice page ("How are you doing finding my
+        // skull?"), so "no choice taken and nothing unmatched" is also a pass.
+        if (!talk.ok && talk.unmatched.length > 0) throw new Error(`ghost offered an unplanned choice: ${JSON.stringify(talk.unmatched)}`);
+        await step(3, talk.ok ? 'ghost: took the "tell me the problem" branch' : 'ghost: no choice page (already past it)');
+    };
+
+    const takeSkull = async (): Promise<'taken' | 'too_early'> => {
+        if (!inBasement()) {
+            await clearUi(bot, sdk);
+            await climb(bot, sdk, towerLadderDown, /climb-down/i);
         }
-        await step(3, `spoke to the ghost (mentions skull: ${mentioned})`);
-    }
-
-    // --- stage 3: the skull from the Wizard's Tower basement -------------------------
-    if (countItem(sdk, /skull/i) === 0) {
-        // Deliberately accept an *unreachable* match: the ladder sits behind a closed door,
-        // so requiring reachability made the tower look absent even while standing in it.
-        const found = await seek(bot, sdk, WIZARD_TOWER_TOWN, s => s.findNearbyLoc(/ladder/i) ?? s.findNearbyLoc(/staircase/i));
-        if (!found) throw new Error("no Wizard's Tower / ladder found near Draynor");
-        // Walk in and go down.
-        await interactLoc(bot, sdk, /^door$/i, /open/i).catch(() => false);
-        await bot.walkTo(3105, 3161, 1, { timeout: 30_000 }).catch(() => ({ success: false }));
-        // Descend: ladder down into the basement.
-        const down = await interactLoc(bot, sdk, /ladder/i, /climb.down|down/i).catch(() => false);
-        console.log(`[ghost] ladder down: ${down}`);
-        await sdk.waitForTicks(3).catch(() => {});
-        const state = sdk.getState();
-        console.log(`[ghost] position after ladder: ${state?.player?.worldX},${state?.player?.worldZ}`);
-
-        const taken = await interactLoc(bot, sdk, /altar/i, /search/i).catch(() => false);
-        if (!taken) await pickUp(bot, sdk, /skull/i).catch(() => false);
-        await sdk.waitForTicks(2).catch(() => {});
-        if (countItem(sdk, /skull/i) > 0) {
-            await step(4, 'took the skull from the altar');
-        } else {
-            console.log('[ghost] skull not obtained (altar interaction needs discovery)');
-        }
-    }
-
-    // --- stage 4: return the skull ---------------------------------------------------
-    if (countItem(sdk, /skull/i) > 0) {
-        const coffin = await seek(bot, sdk, GRAVEYARD, s => s.findNearbyLoc(/coffin/i, { reachable: true }) ?? s.findNearbyLoc(/coffin/i));
-        if (!coffin) throw new Error('cannot find the coffin again for the hand-in');
-        const used = await useItemOnLoc(bot, sdk, /skull/i, /coffin/i).catch(() => false);
-        console.log(`[ghost] used skull on coffin: ${used}`);
+        await goTo(bot, sdk, skullRow, 1);
+        const ground = sdk.findGroundItem(/^skull$/i);
+        if (!ground) throw new Error(`index places the skull at (${skullRow.x},${skullRow.z}); client sees no ground Skull from (${here(sdk).x},${here(sdk).z})`);
+        await bot.pickupItem(ground).catch(() => null);
+        await sdk
+            .waitForCondition((s: any) => (s?.inventory ?? []).some((i: any) => /^skull$/i.test(i.name)) || !!s?.dialog?.isOpen, 8000)
+            .catch(() => {});
+        if (countItem(sdk, /^skull$/i) > 0) return 'taken';
+        const said = [...recentMessages(sdk), ...(((sdk.getState()?.dialog as any)?.text ?? []) as string[])].join(' ');
+        console.log(`[ghost] skull not taken; server said: ${said.slice(-200)}`);
         await clearUi(bot, sdk);
+        return 'too_early';
+    };
+
+    if (countItem(sdk, /^skull$/i) === 0) {
+        // Try the skull first when we're already downstairs at stage 3: the server is the
+        // oracle for %prieststart (the journal only shows in_progress), and "too scary"
+        // is a cheap, unambiguous answer.
+        if (progress.stage < 3 || !inBasement()) await speakToGhost();
+        let r = await takeSkull();
+        if (r === 'too_early') {
+            console.log('[ghost] server refused the skull: quest var is below spoken_ghost; talking to the ghost');
+            await speakToGhost();
+            r = await takeSkull();
+            if (r === 'too_early') {
+                blockQuest(BOT, QUEST, 'skull refused after the ghost conversation: the "Yep, now tell me" branch did not set spoken_ghost');
+                throw new Error('skull still refused after speaking to the ghost');
+            }
+        }
+        await step(4, `took the skull at (${skullRow.x},${skullRow.z}); skeleton spawned`);
+        // A level-13 skeleton spawns on pickup. Do not fight it at 10 HP: the basement ladder
+        // is ~16 tiles away and the skeleton does not follow up a ladder.
+        await eatIfHurt();
+        await climb(bot, sdk, basementLadderUp, /climb-up/i);
+        await eatIfHurt();
+    }
+
+    // --- stage 4 -> 5: skull into the OPEN coffin ------------------------------------
+    if (countItem(sdk, /^skull$/i) > 0) {
+        await openCoffin();
+        const open = liveLocAt(sdk, coffinRow, /^coffin$/i);
+        console.log(`[ghost] coffin options now: ${JSON.stringify(open?.options)}`);
+        const used = await useItemOnLocAt(bot, sdk, /^skull$/i, coffinRow);
+        console.log(`[ghost] used skull on coffin: ${used}`);
+        await sdk.waitForCondition((s: any) => !(s?.inventory ?? []).some((i: any) => /^skull$/i.test(i.name)), 8000).catch(() => {});
+        await clearUi(bot, sdk);
+        await sdk.waitForTicks(3).catch(() => {});
     }
 
     const gained = (sdk.getSkill('Prayer')?.experience ?? 0) - prayerBefore;

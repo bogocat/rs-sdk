@@ -368,9 +368,12 @@ export async function talkTo(
         if (opts.length > 0) {
             const pick = (options ? opts.find(o => options.test(o.text)) : null) ?? opts[0]!;
             texts.push(`> ${pick.text}`);
-            await sdk.sendClickDialog(pick.index).catch(() => {});
+            // Guarded click, never the raw index: sendClickDialog(index) is rejected for
+            // option 3+ (see clickDialogText), and "Click here to continue" is a bare RESUME.
+            if (opts.length === 1 && /click here to continue/i.test(pick.text)) await continueDialog(sdk);
+            else await clickDialogText(sdk, pick.text);
         } else {
-            await sdk.sendClickDialog(0).catch(() => {});
+            await continueDialog(sdk);
         }
         await sdk.waitForTicks(1).catch(() => {});
     }
@@ -392,9 +395,10 @@ export async function talkThrough(bot: BotActions, sdk: BotSDK, npc: RegExp, max
         const pick = opts[0];
         if (pick) {
             seen.push(pick.text);
-            await sdk.sendClickDialog(pick.index).catch(() => {});
+            if (opts.length === 1 && /click here to continue/i.test(pick.text)) await continueDialog(sdk);
+            else await clickDialogText(sdk, pick.text);
         } else {
-            await sdk.sendClickDialog(0).catch(() => {});
+            await continueDialog(sdk);
         }
         await sdk.waitForTicks(1).catch(() => {});
     }
@@ -468,4 +472,193 @@ export async function seek<T>(
 export function rewardVerifier(sdk: BotSDK, skill: string): () => boolean {
     const before = sdk.getSkill(skill)?.experience ?? 0;
     return () => (sdk.getSkill(skill)?.experience ?? 0) > before;
+}
+
+// ---------------------------------------------------------------------------
+// World-index navigation (scripts/world-index.ts).
+//
+// The map places every loc, NPC spawn and ground item at a known (x, z, level). A quest step
+// whose target is map-placed - a ladder, a hopper, a coffin, a skull - should be *looked up*
+// and then visited, never searched for by walking waypoints: the Cook's Assistant hopper
+// stood inside the box `scout.ts` had walked, two floors up, and the Restless Ghost's skull
+// was 16 tiles from where the bot stood. `seek()` stays for things that move (chickens, cows).
+// ---------------------------------------------------------------------------
+import { findPlaced, type Placed } from '../../scripts/world-index';
+
+export type Here = { x: number; z: number; level: number };
+
+export function here(sdk: BotSDK): Here {
+    const p = sdk.getState()?.player;
+    return { x: p?.worldX ?? 0, z: p?.worldZ ?? 0, level: p?.level ?? 0 };
+}
+
+/**
+ * The single nearest placed entity, or throw with the query in the message - a missing
+ * index row is a content fact worth surfacing, not a reason to wander.
+ */
+export function placed(type: Placed['type'], name: RegExp, near: { x: number; z: number }, opts: { level?: number; radius?: number } = {}): Placed {
+    const [hit] = findPlaced({ type, name, near, level: opts.level, radius: opts.radius ?? 64, limit: 1 });
+    if (!hit) throw new Error(`world index: no ${type} ${name} within ${opts.radius ?? 64} of (${near.x},${near.z})${opts.level !== undefined ? ` L${opts.level}` : ''}`);
+    return hit;
+}
+
+/** The live NearbyLoc standing on an index row's tile (same name), if the client sees it. */
+export function liveLocAt(sdk: BotSDK, row: { x: number; z: number }, name: RegExp) {
+    // Exact tile first; within 1 tile as a fallback, because a multi-tile loc (the 2x2 coffin)
+    // may be published at a different anchor tile than the map's SW origin.
+    const locs = ((sdk.getState()?.nearbyLocs ?? []) as any[]).filter(l => name.test(l.name));
+    return (
+        locs.find(l => l.x === row.x && l.z === row.z) ??
+        locs.filter(l => Math.max(Math.abs(l.x - row.x), Math.abs(l.z - row.z)) <= 1).sort((a, b) => a.distance - b.distance)[0] ??
+        null
+    );
+}
+
+/** Walk next to an index row on the current floor (floor changes go through `climb`). */
+export async function goTo(bot: BotActions, sdk: BotSDK, row: { x: number; z: number; level?: number }, tolerance = 2): Promise<void> {
+    const at = here(sdk);
+    if (row.level !== undefined && row.level !== at.level) {
+        throw new Error(`goTo (${row.x},${row.z}) L${row.level}: bot is on L${at.level}; climb first`);
+    }
+    const r = await bot.walkTo(row.x, row.z, tolerance, { timeout: 120_000 });
+    if (!r.success) throw new Error(`cannot reach (${row.x},${row.z}): ${r.message}`);
+}
+
+/** Interact with the loc placed at `row`, by option text. Returns the action result's success. */
+export async function useLoc(bot: BotActions, sdk: BotSDK, row: Placed, option: RegExp): Promise<boolean> {
+    await clearUi(bot, sdk);
+    await goTo(bot, sdk, row);
+    const name = new RegExp(`^${escapeRe(row.name ?? '')}$`, 'i');
+    const live = liveLocAt(sdk, row, name);
+    if (!live) throw new Error(`index says ${row.name}@(${row.x},${row.z}) L${row.level}, client does not see it from (${here(sdk).x},${here(sdk).z}) L${here(sdk).level}`);
+    const r = await bot.interactLoc(live, option).catch((e: Error) => ({ success: false, message: e.message }));
+    if (!r.success) console.log(`[useLoc] ${row.name} ${option}: ${(r as any).message}`);
+    return !!r.success;
+}
+
+/** Use an inventory item on the loc placed at `row` (grain on hopper, skull on coffin). */
+export async function useItemOnLocAt(bot: BotActions, sdk: BotSDK, item: RegExp, row: Placed): Promise<boolean> {
+    await clearUi(bot, sdk);
+    await goTo(bot, sdk, row);
+    const inv = (sdk.getState()?.inventory ?? []).find(i => item.test(i.name));
+    if (!inv) throw new Error(`no ${item} in inventory`);
+    const live = liveLocAt(sdk, row, new RegExp(`^${escapeRe(row.name ?? '')}$`, 'i'));
+    if (!live) throw new Error(`client does not see ${row.name}@(${row.x},${row.z})`);
+    const r = await bot.useItemOnLoc(inv.name, live).catch((e: Error) => ({ success: false, message: e.message }));
+    if (!r?.success) console.log(`[useItemOnLocAt] ${inv.name} on ${live.name}@(${live.x},${live.z}) [${(live.options ?? []).join('/')}]: ${(r as any)?.message}`);
+    return !!r?.success;
+}
+
+/**
+ * Climb a ladder/staircase and *prove* the floor changed. A basement is a different region,
+ * not a different plane (Wizards' Tower: L0 (3104,3162) -> L0 (3104,9576)), so "moved" means
+ * the level changed or the position jumped more than 1000 tiles of z.
+ */
+export async function climb(bot: BotActions, sdk: BotSDK, row: Placed, option: RegExp, maxTicks = 12, attempts = 3): Promise<Here> {
+    const before = here(sdk);
+    const moved = () => {
+        const now = here(sdk);
+        return now.level !== before.level || Math.abs(now.z - before.z) > 1000;
+    };
+    // Retried, because a click issued while a previous action's animation/arrive-delay is
+    // still running is dropped without a message (seen: the mill ladder straight after
+    // operating the hopper controls). Floor change is the only success signal.
+    for (let attempt = 1; attempt <= attempts; attempt++) {
+        const ok = await useLoc(bot, sdk, row, option);
+        for (let i = 0; i < maxTicks && !moved(); i++) await sdk.waitForTicks(1).catch(() => {});
+        if (moved()) {
+            const now = here(sdk);
+            console.log(`[climb] ${row.name} ${option}: L${before.level}(${before.x},${before.z}) -> L${now.level}(${now.x},${now.z})${attempt > 1 ? ` (attempt ${attempt})` : ''}`);
+            return now;
+        }
+        console.log(`[climb] ${row.name}@(${row.x},${row.z}) ${option}: no floor change after attempt ${attempt} (interact ok=${ok})`);
+        await sdk.waitForTicks(2).catch(() => {});
+    }
+    throw new Error(`climb ${row.name}@(${row.x},${row.z}) ${option} did not change floor in ${attempts} attempts; still L${before.level}`);
+}
+
+/**
+ * A message cursor: returns only game messages published after `messagesSince()` was called.
+ * Keyed on observationId/tick, not array index - the published buffer is capped, so an index
+ * mark goes stale once it fills (that made a fresh "grain in the hopper" read as an answer).
+ */
+export function messagesSince(sdk: BotSDK): () => string[] {
+    const msgs = (sdk.getState()?.gameMessages ?? []) as any[];
+    const last = msgs[msgs.length - 1];
+    const markObs = last?.observationId ?? -1;
+    const markTick = last?.tick ?? -1;
+    const seen = new Set(msgs.map(m => `${m.observationId}|${m.tick}|${m.text}`));
+    return () =>
+        ((sdk.getState()?.gameMessages ?? []) as any[])
+            .filter(m => (m.observationId !== undefined ? m.observationId > markObs : m.tick >= markTick) && !seen.has(`${m.observationId}|${m.tick}|${m.text}`))
+            .map(m => m.text);
+}
+
+/** Recent game messages, newest last - the server's own account of what an action did. */
+export function recentMessages(sdk: BotSDK, n = 8): string[] {
+    return ((sdk.getState()?.gameMessages ?? []) as any[]).slice(-n).map(m => m.text);
+}
+
+/**
+ * Walk a dialog along an exact branch taken from the server script (`p_choiceN` option
+ * text), instead of keyword scoring. Each entry matches one choice page; "click here to
+ * continue" pages are advanced in between. Keyword scoring picked Aereck's lore branch and
+ * would pick the ghost's "No, you sound like you're speaking nonsense" (it contains "no" and
+ * is long); the rs2 is the dialog tree, so read it and name the path.
+ */
+export async function talkPath(
+    bot: BotActions,
+    sdk: BotSDK,
+    npc: RegExp,
+    path: RegExp[],
+    opts: { maxPages?: number } = {}
+): Promise<{ ok: boolean; taken: string[]; unmatched: string[][] }> {
+    const { maxPages = 30 } = opts;
+    await clearUi(bot, sdk);
+    const target = await waitForNpc(sdk, npc);
+    if (!target) return { ok: false, taken: [], unmatched: [] };
+    const talkOpt = (target.optionsWithIndex ?? []).find(o => /talk/i.test(o.text));
+    let opened = false;
+    for (let i = 0; i < 3 && !opened; i++) {
+        await bot.interactNpc(target, talkOpt?.opIndex ?? 1).catch(() => null);
+        opened = await sdk.waitForCondition((s: any) => !!s?.dialog?.isOpen, 8000).then(() => true, () => false);
+    }
+    if (!opened) return { ok: false, taken: [], unmatched: [] };
+    const taken: string[] = [];
+    const unmatched: string[][] = [];
+    let step = 0;
+    const signature = () => {
+        const d = sdk.getState()?.dialog as any;
+        return d?.isOpen ? JSON.stringify([(d.options ?? []).map((o: any) => o.text), d.text ?? null]) : 'closed';
+    };
+    // The published dialog lags the click by a tick or more: re-reading immediately sees the
+    // page just answered. Wait for the page to change before deciding what the next page is,
+    // or a stale page reads as an "unplanned choice" and the conversation is abandoned
+    // mid-way (which also skips the continue page that runs the server's varp update).
+    const waitForNewPage = async (prev: string) => {
+        for (let i = 0; i < 10 && signature() === prev; i++) await sdk.waitForTicks(1).catch(() => {});
+    };
+    for (let page = 0; page < maxPages; page++) {
+        const st = sdk.getState();
+        if (!st?.dialog?.isOpen) break;
+        const options = st.dialog.options ?? [];
+        const before = signature();
+        const isContinue = options.length === 0 || (options.length === 1 && /click here to continue/i.test(options[0]!.text));
+        if (isContinue) {
+            await continueDialog(sdk);
+        } else {
+            const want = path[step];
+            const hit = want ? options.find(o => want.test(o.text)) : undefined;
+            if (!hit) {
+                unmatched.push(options.map(o => o.text));
+                break; // a choice we did not plan for (or the path is done): stop rather than guess
+            }
+            if (await clickDialogText(sdk, hit.text)) {
+                taken.push(hit.text);
+                step++;
+            }
+        }
+        await waitForNewPage(before);
+    }
+    return { ok: step === path.length, taken, unmatched };
 }

@@ -505,3 +505,26 @@ newly scouted (3230,3295) field). Blocked now on the **wheat/grain step**: the w
 dozen dark wizards), and no `Hopper`/`Windmill`/`Flour bin` loc exists anywhere in
 (3150-3245, 3290-3370). The mill is elsewhere on this map — the next step is to find it (or pick
 a different first hero quest entirely: Tree Gnome Village, 6 choppable logs).
+
+## 2026-11-28 (late) — world index; both stage-0 quests complete from fresh accounts
+
+**`scripts/world-index.ts`**: every map-placed loc / NPC spawn / ground item from
+`server/content/maps/*.jm2` (`level lx lz: id …`, world = map*64 + local), names and ops from
+`pack/*.pack` + config blocks. 100,707 rows (91k named locs, 8k NPC spawns, 1.2k objs), 0.5 s
+build. First two queries closed both quest blockers: hopper at (3166,3307) **L2** — inside the
+box scouted from the ground — and the ghost's skull, a ground item at (3120,9567).
+
+Read the rs2 next, and three more assumptions fell: the skull is Take (not an altar search);
+the "altar" is the opened coffin (`loc_change`); and the ghost's only advancing branch is
+"Yep, now tell me what the problem is." — our keyword scorer favoured "No, you sound like…".
+
+Bugs found by running, in order: coffin loc swap not yet published when the skull was used
+(wait for `Close`); hopper-controls message slower than a 3-tick wait (poll); mill session
+resumed on L2 (floor-aware `toFloor`); a ladder click dropped right after the controls
+animation (retry `climb`); an index-based message mark broke on the capped buffer (cursor on
+`observationId`); `talkPath` read the just-answered page as an unplanned choice on a *fresh*
+bot and abandoned Aereck's conversation before the varp-setting continue page (wait for the
+page to change). The last one only showed up on a fresh account — resume-only success hid it.
+
+Result: `w23` Cook's Assistant and `w22` Restless Ghost each complete in one session from
+zero (journal complete, QP +1, Cooking +7,500 / Prayer +28,125 at xpRate 25). `w21` too.
