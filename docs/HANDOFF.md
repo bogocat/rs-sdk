@@ -73,14 +73,16 @@ trees (~3220,3230) or the quiet spot (3095,3260).
 **Tooling** (`scripts/`): `local-world.sh` (build/start/stop/status), `batch.sh` (bounded batch:
 always logs out, per-run status, trace, `SCRIPT_TIMEOUT`), `new-bot.sh` (account + tutorial skip),
 `fleet.sh` (N bots concurrently, spot spreading, resource sampling), `supervise.ts` (plan.json →
-task → ledger → escalation → `--unblock`), `status.ts`, `watch.sh`, `trace.ts` (integrity check),
+task → outcome → ledger → escalation → `--unblock` → `--rebuild`), **`lib/session-outcome.ts`**
+(the `progressed`/`aborted`/`degenerate` classification, unit-tested in `scripts/test/`), `status.ts`, `watch.sh`, `trace.ts` (integrity check),
 `ab-gateway.sh`, `cost.ts`, `quests.ts` (quest ladder ranked by levels gained), **`world-index.ts`** (every
 map-placed loc/NPC spawn/ground item with world coords + floor, from `server/content`; 100k rows,
 0.5 s build, cached in `runs/world-index.json`).
 
 **Fleet state:** 21 accounts, all members (the engine auto-upgrades on a members world), all off
-Tutorial Island. Levels range 28→221. Supervisor ledger: 28 sessions, 13 pass / 15 fail, 310
-levels, 243k xp. `bogocat` on the community board: **total level 93, rank 22,053, playtime 26m
+Tutorial Island. Levels range 28→221. Supervisor ledger (after the #1 rebuild): 31 sessions — 15 pass / 6 aborted-with-progress /
+10 no-progress, 330 levels, 260k xp. The split matters: the fastest session on the board is
+w17's **88.6 xp/tick** chopburn, and it is an ABORTED (HP), not a FAIL. `bogocat` on the community board: **total level 93, rank 22,053, playtime 26m
 10s**.
 
 ## 5. The findings that cost the most to learn (do not re-learn these)
@@ -136,6 +138,8 @@ levels, 243k xp. `bogocat` on the community board: **total level 93, rank 22,053
 | 4 | **Hivemind is designed, not built** | `docs/COLLABORATION.md` | build the **axe mule**: two bots, one trade, verify on the receiver; then the quartermaster |
 | 5 | **`BUILD_VERIFY=false` still needed** | PR #75 fixed `.loc`, `.obj` still mismatches our content | regenerate the content pack or complete the #75 approach for `.obj` |
 | 6 | **Snapshot/branch hygiene** | merged branches `pr-54/74/75/108/117/118/131`, `cherry/prs`, `quest-state` | deleted at handoff (verify with `git branch`) |
+| 7 | ~~Supervisor verdict was one bit~~ | **RESOLVED** ([#1](https://github.com/bogocat/rs-sdk/issues/1)) — `PASS`/`ABORTED`/`FAIL`/`ERROR` from `progressed` + `aborted` + `degenerate`; xp/tick recorded for every session that spent ticks; only no-progress sessions block. Existing ledgers rebuilt with `--rebuild` (w17: FAIL → ABORTED `hp`, 88.6 xp/tick) | keep the split honest — new abort messages land in `error` until an arm in `session-outcome.ts` claims them |
+| 8 | **Stale `status.local.json` inflates level counts** | a 0-tick `food` failure on `w19` "gained" 2 levels an unrecorded run had earned hours earlier | level deltas now come from the trace's pre-session digest (`levelsGained()`), never the on-disk status; a run with no trace and no ticks is credited nothing |
 
 ## 6b. How to work in this repo (for the next agent)
 
@@ -156,6 +160,10 @@ So, in order:
 5. **Before you write "impossible"/"absent" anywhere** (a doc, a `blockQuest` reason, a
    comment), name the check that would have found it if it existed. If that check wasn't run,
    the claim isn't evidence.
+6. **A boolean is not a measurement.** `effectProven = xp > 0` cost a session table that
+   threw away the best sessions and blessed the worst (#1). When a verdict drives a policy,
+   record the facts it is made of (`scripts/lib/session-outcome.ts`), and prefer the
+   session's own observation (the trace digest) over whatever file happens to be on disk.
 
 ## 7. Upstream contributions worth making
 

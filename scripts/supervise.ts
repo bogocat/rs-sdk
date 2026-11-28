@@ -1,6 +1,8 @@
 // Session supervisor (docs/ACCOUNT-PROGRESSION.md §2, milestones M0 + M3).
 //
 //   bun scripts/supervise.ts <bot> [--sessions N] [--dry-run] [--once] [--plan <path>]
+//   bun scripts/supervise.ts <bot> --unblock <task-id|all>
+//   bun scripts/supervise.ts <bot> --rebuild [--dry-run]     (one-off, issue #1)
 //
 // What it guarantees, and why each one is here:
 //   - never logs in without a runnable task (preconditions are evaluated from the last
@@ -8,26 +10,45 @@
 //     training task);
 //   - every session is a normal scripts/batch.sh batch, which always ends in an in-game
 //     logout - the supervisor never holds a session open;
-//   - a session counts only when its own per-run status file (RS_STATUS_OUT) says PASS
-//     with an observed effect, so an empty run cannot inherit a previous verdict;
-//   - 3 consecutive failures of one task marks it blocked and emits ESCALATE instead of
-//     retrying forever;
-//   - the ledger (bots/<bot>/progression.json) records measured xp/tick per task, which is
-//     what the rate policy below consumes.
+//   - a session counts only when its own per-run status file (RS_STATUS_OUT) proves it moved
+//     something, so an empty run cannot inherit a previous verdict;
+//   - a session is classified on three independent facts (progressed / aborted / degenerate,
+//     see scripts/lib/session-outcome.ts) instead of one "xp > 0" bit, so a 34k-xp session
+//     that stopped on HP is recorded as ABORTED with its rate, not as a bare FAIL;
+//   - only no-progress sessions count toward the 3-strike block (I7): a task that keeps
+//     earning and keeps aborting is a food/HP problem, not a broken task;
+//   - the ledger (bots/<bot>/progression.json) records measured xp/tick for every session
+//     that spent ticks, which is what the rate policy below consumes.
 //
 // It is a loop, not a daemon: `--sessions` bounds it, and a cron/timer restart is fine
 // because the lock file makes concurrent supervisors on one bot impossible.
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'fs';
-import { dirname, join } from 'path';
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync, rmSync } from 'fs';
+import { join } from 'path';
+
+import {
+    applyOutcome,
+    computeOutcome,
+    emptyLedger,
+    levelsGained,
+    median,
+    normalizeLedger,
+    rebuildLedger,
+    shouldBlock,
+    type Ledger,
+    type LevelsBasis,
+    type Outcome,
+    type RunStatus,
+    type StatusFile,
+    type TaskLike,
+    type TaskRecord,
+} from './lib/session-outcome';
 
 const ROOT = join(import.meta.dir, '..');
 
 type Precondition = string;
 
-type Task = {
-    id: string;
-    program: string;
+type Task = TaskLike & {
     /** 'repair' tasks pre-empt training whenever their preconditions hold. */
     priority?: 'repair' | 'train';
     preconditions?: Precondition[];
@@ -35,6 +56,8 @@ type Task = {
     target?: Record<string, number>;
     duration_ms?: number;
     env?: Record<string, string>;
+    /** Rate floor, xp/tick, below which a session is degenerate. See resolveRateFloor. */
+    min_xp_per_tick?: number;
 };
 
 type Plan = {
@@ -43,43 +66,9 @@ type Plan = {
     sessions?: number;
     session_gap_s?: number;
     playtime_budget_s?: number;
+    /** Plan-wide rate floor, overridden per task. */
+    default_min_xp_per_tick?: number;
     tasks: Task[];
-};
-
-type StatusFile = {
-    updated: string;
-    levels: Record<string, number>;
-    xp: Record<string, number>;
-    inventory: [string, number][];
-    lastBatch: { verdict: 'PASS' | 'FAIL'; script: string | null; ticks: number; xpGained: Record<string, number> };
-};
-
-type TaskRecord = {
-    attempts: number;
-    passes: number;
-    consecutiveFails: number;
-    xpPerTick: number[];
-    levelsGained: number;
-    blocked: boolean;
-    lastError?: string | null;
-};
-
-type Ledger = {
-    bot: string;
-    updated: string;
-    sessions: Array<{
-        at: string;
-        task: string;
-        program: string;
-        verdict: 'PASS' | 'FAIL' | 'ERROR';
-        ticks: number;
-        xp: number;
-        xpPerTick: number;
-        levelsGained: number;
-        error?: string | null;
-    }>;
-    tasks: Record<string, TaskRecord>;
-    totals: { sessions: number; passes: number; fails: number; ticks: number; xp: number; levelsGained: number };
 };
 
 // ---------------------------------------------------------------------------
@@ -121,16 +110,6 @@ function loadJson<T>(path: string, fallback: T): T {
     } catch {
         return fallback;
     }
-}
-
-function emptyLedger(bot: string): Ledger {
-    return {
-        bot,
-        updated: new Date().toISOString(),
-        sessions: [],
-        tasks: {},
-        totals: { sessions: 0, passes: 0, fails: 0, ticks: 0, xp: 0, levelsGained: 0 },
-    };
 }
 
 // ---------------------------------------------------------------------------
@@ -191,12 +170,6 @@ function targetMet(task: Task, status: StatusFile | null): boolean {
     return Object.entries(task.target).every(([skill, want]) => (status.levels[skill] ?? 0) >= want);
 }
 
-function median(values: number[]): number {
-    if (values.length === 0) return 0;
-    const sorted = [...values].sort((a, b) => a - b);
-    return sorted[Math.floor(sorted.length / 2)] ?? 0;
-}
-
 /**
  * Rate policy: explore unmeasured tasks once, then run the task with the best
  * levels-per-tick. `xpPerTick / marginal_xp(next level)` is directly comparable across
@@ -253,12 +226,87 @@ async function runBatch(bot: string, task: Task, profilePath: string): Promise<{
     return { rc, statusPath: statusPath && existsSync(statusPath) ? statusPath : null, output };
 }
 
+function levelsGainedBetween(before: StatusFile | null, after: StatusFile | null): number {
+    const levelsBefore = before?.levels ?? {};
+    const levelsAfter = after?.levels ?? {};
+    return Object.entries(levelsAfter).reduce((n, [skill, lvl]) => n + Math.max(0, lvl - (levelsBefore[skill] ?? lvl)), 0);
+}
+
+/**
+ * Levels the session started with, read from the trace's first record: the observer takes a
+ * state digest before the first action, so this cannot be stale (see levelsGained).
+ */
+function traceStartLevels(tracePath: string | null | undefined): Record<string, number> | null {
+    if (!tracePath || !existsSync(tracePath)) return null;
+    try {
+        const first = readFileSync(tracePath, 'utf8').split('\n', 1)[0];
+        if (!first) return null;
+        const rec = JSON.parse(first) as { state?: { skills?: Record<string, [number, number]> } | null };
+        const skills = rec.state?.skills;
+        if (!skills) return null;
+        const out: Record<string, number> = {};
+        for (const [name, pair] of Object.entries(skills)) out[name] = pair[0];
+        return out;
+    } catch {
+        return null;
+    }
+}
+
+function describe(task: Task, outcome: Outcome, levelsGained: number): string {
+    const rate = outcome.ticks > 0 ? `${outcome.xpPerTick.toFixed(1)} xp/tick` : 'no ticks';
+    const why = outcome.aborted ? `, ${outcome.aborted}` : outcome.degenerate ? `, below the ${outcome.floor} xp/tick floor` : '';
+    return `  ${outcome.verdict} ${task.id}: ${outcome.xp} xp over ${outcome.ticks} ticks (${rate}), +${levelsGained} levels${why}`;
+}
+
+// ---------------------------------------------------------------------------
+// One-off rebuild of an existing ledger from the per-run status files (issue #1). The
+// sessions stay where they are; every derived field is re-derived from the run that produced
+// it. Task `blocked` flags are operator state and are preserved.
+// ---------------------------------------------------------------------------
+function runStatusFiles(bot: string): RunStatus[] {
+    const dir = join(ROOT, 'runs');
+    if (!existsSync(dir)) return [];
+    const out: RunStatus[] = [];
+    for (const name of readdirSync(dir)) {
+        if (!name.startsWith(`${bot}-`) || !name.endsWith('-status.json')) continue;
+        const path = join(dir, name);
+        const status = loadJson<StatusFile | null>(path, null);
+        if (!status?.lastBatch) continue;
+        out.push({ path, updated: status.updated, status, startLevels: traceStartLevels(status.lastBatch.tracePath) });
+    }
+    return out;
+}
+
+function doRebuild(bot: string, plan: Plan, ledgerPath: string, ledger: Ledger, dryRun: boolean) {
+    const runs = runStatusFiles(bot);
+    const { ledger: rebuilt, changes, unmatched } = rebuildLedger({ ledger, tasks: plan.tasks, runs, plan });
+    log(`rebuild: ${rebuilt.sessions.length} session(s), ${runs.length} run status file(s), ${changes.length} changed, ${unmatched.length} unmatched`);
+    for (const c of unmatched) log(`  UNMATCHED ${c.at} ${c.task} (${c.program}) - kept as recorded, no run file to re-derive from`);
+    for (const c of changes) {
+        const before = `${c.before.verdict} ${c.before.xp} xp/${c.before.ticks} ticks${c.before.progressed === undefined ? '' : ` progressed=${c.before.progressed}`}`;
+        const after = `${c.after.verdict} ${c.after.xp} xp/${c.after.ticks} ticks progressed=${c.after.progressed} aborted=${c.after.aborted ?? 'null'}${c.after.degenerate ? ' degenerate' : ''} (${c.after.xpPerTick.toFixed(2)} xp/tick)`;
+        log(`  ${c.task.padEnd(12)} ${before}\n      -> ${after}`);
+    }
+    for (const [id, rec] of Object.entries(rebuilt.tasks)) {
+        log(
+            `  task ${id.padEnd(12)} attempts=${rec.attempts} pass=${rec.passes} abort=${rec.aborts} fail=${rec.fails} ` +
+                `median=${median(rec.xpPerTick).toFixed(2)} xp/tick blocked=${rec.blocked}`
+        );
+    }
+    if (dryRun) {
+        log('dry run: ledger not written');
+        return;
+    }
+    writeFileSync(ledgerPath, JSON.stringify(rebuilt, null, 2) + '\n');
+    log(`ledger rewritten: bots/${bot}/progression.json`);
+}
+
 async function main() {
     const { positional, flags } = parseArgs(process.argv.slice(2));
     const bot = positional[0] ?? 'bogocat';
 
     const ledgerPath = join(ROOT, 'bots', bot, 'progression.json');
-    const ledger = loadJson<Ledger>(ledgerPath, emptyLedger(bot));
+    const ledger = normalizeLedger(loadJson<Ledger>(ledgerPath, emptyLedger(bot)));
 
     // Clearing a block is an explicit operator act, never automatic: the whole point of
     // blocking is that a human looks at why it failed.
@@ -281,6 +329,12 @@ async function main() {
     if (!existsSync(planPath)) throw new Error(`no plan at ${planPath} - see docs/ACCOUNT-PROGRESSION.md §2`);
 
     const plan = JSON.parse(readFileSync(planPath, 'utf8')) as Plan;
+
+    if (flags.rebuild) {
+        doRebuild(bot, plan, ledgerPath, ledger, !!flags['dry-run']);
+        return;
+    }
+
     const sessions = Number(flags.sessions ?? plan.sessions ?? 1);
     const gapS = Number(plan.session_gap_s ?? 15);
     const dryRun = !!flags['dry-run'];
@@ -335,70 +389,35 @@ async function main() {
 
             const { rc, statusPath: runStatus, output } = await runBatch(bot, task, profilePath);
             const run = runStatus ? loadJson<StatusFile | null>(runStatus, null) : null;
-            const levelsBefore = status?.levels ?? {};
-            const levelsAfter = run?.levels ?? {};
-            const levelsGained = Object.entries(levelsAfter).reduce(
-                (n, [skill, lvl]) => n + Math.max(0, lvl - (levelsBefore[skill] ?? lvl)),
-                0
+            // Session-local level delta: the trace's pre-session digest, never a status file
+            // that an unrecorded run may have left behind.
+            const traceStart = traceStartLevels(run?.lastBatch.tracePath);
+            const levelsBasis: LevelsBasis = traceStart ? 'trace' : (run?.lastBatch.ticks ?? 0) > 0 ? 'status' : 'none';
+            const levelsThisSession = levelsGained(
+                traceStart ?? (levelsBasis === 'status' ? (status?.levels ?? null) : null),
+                run?.levels ?? null
             );
-            const xp = run ? Object.values(run.lastBatch.xpGained).reduce((a, b) => a + Math.max(0, b), 0) : 0;
-            const ticks = run?.lastBatch.ticks ?? 0;
-            const xpPerTick = ticks > 0 ? xp / ticks : 0;
-            // Repair tasks are legitimately xp-free ("nothing to repair" is a valid
-            // outcome), so the xp requirement applies to training tasks only.
-            const effectProven = xp > 0 || task.priority === 'repair';
-            const verdict: 'PASS' | 'FAIL' | 'ERROR' = !run
-                ? 'ERROR'
-                : run.lastBatch.verdict === 'PASS' && effectProven
-                  ? 'PASS'
-                  : 'FAIL';
-            const error = run?.lastBatch ? (run.lastBatch as any).error ?? null : (output.trim().split('\n').at(-1) ?? null);
-
-            const record: TaskRecord = ledger.tasks[task.id] ?? {
-                attempts: 0,
-                passes: 0,
-                consecutiveFails: 0,
-                xpPerTick: [],
-                levelsGained: 0,
-                blocked: false,
-            };
-            record.attempts++;
-            if (verdict === 'PASS') {
-                record.passes++;
-                record.consecutiveFails = 0;
-                record.xpPerTick = [...record.xpPerTick, xpPerTick].slice(-10);
-                record.levelsGained += levelsGained;
-            } else {
-                record.consecutiveFails++;
-                record.lastError = error;
-                if (record.consecutiveFails >= 3) {
-                    record.blocked = true;
-                    log(`ESCALATE ${bot}: task "${task.id}" failed ${record.consecutiveFails}x - blocked. last error: ${error}`);
-                    writeFileSync(
-                        join(ROOT, 'bots', bot, 'NEEDS-OPERATOR.md'),
-                        `# ${bot}: task "${task.id}" blocked\n\n` +
-                            `Failed ${record.consecutiveFails} consecutive times.\n\n` +
-                            `Last error: ${error}\n\n` +
-                            `Program: ${task.program}\nLedger: bots/${bot}/progression.json\n`
-                    );
-                }
-            }
-            ledger.tasks[task.id] = record;
-            ledger.sessions = [
-                ...ledger.sessions,
-                { at: new Date().toISOString(), task: task.id, program: task.program, verdict, ticks, xp, xpPerTick, levelsGained, error },
-            ].slice(-50);
-            ledger.totals.sessions++;
-            if (verdict === 'PASS') ledger.totals.passes++;
-            else ledger.totals.fails++;
-            ledger.totals.ticks += ticks;
-            ledger.totals.xp += xp;
-            ledger.totals.levelsGained += levelsGained;
-            ledger.updated = new Date().toISOString();
+            const outcome = computeOutcome({ task, status: run, batchRc: rc, plan, outputTail: output });
+            const record = applyOutcome(ledger, task, outcome, levelsThisSession);
             writeFileSync(ledgerPath, JSON.stringify(ledger, null, 2) + '\n');
 
-            log(`  ${verdict} ${task.id}: ${xp} xp over ${ticks} ticks (${xpPerTick.toFixed(1)} xp/tick), +${levelsGained} levels`);
-            if (verdict !== 'PASS') log(`  reason: ${error}`);
+            log(describe(task, outcome, levelsThisSession));
+            if (levelsBasis === 'status') log('  note: no trace, so the level delta is measured against the last recorded status (it may include unrecorded runs)');
+            if (outcome.verdict === 'FAIL' || outcome.verdict === 'ERROR') log(`  reason: ${outcome.error}`);
+            if (outcome.degenerate) log(`  degenerate: ${outcome.xpPerTick.toFixed(2)} xp/tick is below the ${outcome.floor} floor - progress, but not a session worth repeating`);
+
+            if (shouldBlock(record)) {
+                record.blocked = true;
+                writeFileSync(ledgerPath, JSON.stringify(ledger, null, 2) + '\n');
+                log(`ESCALATE ${bot}: task "${task.id}" has ${record.consecutiveFails} consecutive no-progress sessions - blocked. last error: ${record.lastError}`);
+                writeFileSync(
+                    join(ROOT, 'bots', bot, 'NEEDS-OPERATOR.md'),
+                    `# ${bot}: task "${task.id}" blocked\n\n` +
+                        `${record.consecutiveFails} consecutive sessions with no measurable progress.\n\n` +
+                        `Last error: ${record.lastError}\n\n` +
+                        `Program: ${task.program}\nLedger: bots/${bot}/progression.json\n`
+                );
+            }
             ran++;
             if (record.blocked) break;
             if (i < sessions - 1) await Bun.sleep(gapS * 1000);
@@ -408,7 +427,11 @@ async function main() {
     }
 
     const totals = ledger.totals;
-    log(`done: ${ran} session(s) this run, ${totals.sessions} total (${totals.passes} pass / ${totals.fails} fail), ${totals.levelsGained} levels, ${totals.xp} xp`);
+    log(
+        `done: ${ran} session(s) this run, ${totals.sessions} total ` +
+            `(${totals.passes} pass / ${totals.aborts} aborted-with-progress / ${totals.fails} no-progress), ` +
+            `${totals.levelsGained} levels, ${totals.xp} xp`
+    );
     log(`ledger: bots/${bot}/progression.json`);
     if (totals.fails > 0 && totals.passes === 0) process.exitCode = 1;
 }

@@ -163,8 +163,12 @@ bun scripts/supervise.ts <bot> [--sessions N] [--dry-run] [--unblock <task|all>]
 Reads `bots/<bot>/plan.json`, picks the highest-priority *runnable* task (repair before
 training), runs it as a normal `scripts/batch.sh` batch (so the logout, per-run status file
 and trace are inherited), verifies the effect, and appends to
-`bots/<bot>/progression.json`. Three consecutive failures block a task and write
-`bots/<bot>/NEEDS-OPERATOR.md`; `--unblock` clears it.
+`bots/<bot>/progression.json`. A session is classified on three facts — `progressed`,
+`aborted` (`hp`/`stall`/`precondition`/`timeout`/`error`) and `degenerate` (progressed but
+below the task's xp/tick floor) — giving `PASS` / `ABORTED` / `FAIL` (docs/ACCOUNT-PROGRESSION.md
+§1, I3). Only `FAIL` sessions count toward the block; three of those write
+`bots/<bot>/NEEDS-OPERATOR.md`, and `--unblock` clears it. `--rebuild` re-derives an existing
+ledger from the per-run status files (`--rebuild --dry-run` shows the diff).
 
 Preconditions are read from `bots/<bot>/status.<local|community>.json` — per world, so a
 local session can never satisfy a community precondition. Unknown state is treated as

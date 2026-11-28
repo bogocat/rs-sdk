@@ -54,6 +54,15 @@ Every one of these is currently violable, and three of them were violated today.
 - **I3 — every session must prove an effect**: xp delta > 0, or an explicit non-xp
   objective (bank deposit, gear equipped, quest step). `success: true` from a dispatch is
   not an effect. On the community character the hiscores row is the external oracle.
+  A session is recorded on **three** facts, not one bit (`scripts/lib/session-outcome.ts`):
+  `progressed` (did it move something), `aborted` (`hp`/`stall`/`precondition`/`timeout`/
+  `error`, classified from the run's own message), and `degenerate` (progressed, but below
+  the task's xp/tick floor — 1.0 by default, 5x under the slowest legitimate session
+  measured). Verdicts: `PASS`, `ABORTED` (progressed, but stopped early or below the floor),
+  `FAIL` (no progress), `ERROR` (no per-run status file). The split exists because a single
+  bit was wrong in both directions: w17's 34,125-xp session that stopped on HP was filed as
+  a bare FAIL (its 88.6 xp/tick never reached the rate table), and w19's 265-xp-in-640-ticks
+  combat session was filed as a PASS.
 - **I4 — no death.** Death keeps only the 3 most valuable items: today it cost `w18` its
   axe, which permanently stops woodcutting (`You do not have an axe which you have the
   level to use`). Pre-empt at 70% HP: eat, disengage, or abort.
@@ -61,8 +70,11 @@ Every one of these is currently violable, and three of them were violated today.
   gold), run the repair task instead of failing the training task.
 - **I6 — bounded and spaced**: one task per session, session ≤ N ticks of *productive*
   time, one login per session, ≥10 s between logins (`TAKEOVER_MIN_MS`).
-- **I7 — failure accounting**: 3 consecutive failures of the same task ⇒ mark blocked,
-  stop retrying, escalate to operator. No infinite retry loops.
+- **I7 — failure accounting**: 3 consecutive **no-progress** sessions of the same task ⇒
+  mark blocked, stop retrying, escalate to operator. No infinite retry loops. A session that
+  progressed and then aborted (HP, or below the rate floor) resets the counter instead of
+  incrementing it — the task demonstrably works, and blocking it would throw away the
+  productive arm.
 
 ---
 
@@ -99,9 +111,13 @@ apply: xp/inventory deltas), `status.json` (per-run verdict, and `RS_STATUS_OUT`
 attribution), and hiscores (external truth on the community char). A session that reports
 PASS without moving an oracle is a failed session.
 
-**Ledger** (`bots/<bot>/progression.json`) — per task: attempts, successes, xp/tick
-observed (median of last N), ticks spent, levels gained, and `blocked` with a reason. This
-is the input to the rate policy below, and the record an operator reads.
+**Ledger** (`bots/<bot>/progression.json`) — per task: attempts, successes, aborts,
+no-progress failures, xp/tick observed (median of the last 10 sessions — one sample per
+session that spent ticks, not PASS only), ticks spent, levels gained, and `blocked` with a
+reason. This is the input to the rate policy below, and the record an operator reads.
+`bun scripts/supervise.ts <bot> --rebuild [--dry-run]` re-derives every recorded session
+from the per-run status file that produced it (`runs/<bot>-<stamp>-status.json`), which is
+how the pre-split ledgers were corrected.
 
 ---
 
@@ -258,11 +274,12 @@ N=2 costs ~3% of the rate and N=6 costs ~10%.
 ## 6. Observability and escalation
 
 - `bun scripts/status.ts <bot>` — levels, last batch, hiscores cross-check (exit 2 on
-  mismatch). Extend to read the ledger: `session success rate`, `xp/tick trend`,
-  `ticks idle`.
+  mismatch), plus the supervisor's per-task `pass / abort / fail` split and median xp/tick
+  from the ledger.
 - `scripts/watch.sh` for live actions; `bun scripts/trace.ts` for per-run integrity.
-- Escalate to operator when: 3 consecutive failures on one task; no level gained in 3
-  sessions; playtime accrued with no xp; hiscores row does not move after a PASS. Channel:
+- Escalate to operator when: 3 consecutive **no-progress** sessions on one task; no level
+  gained in 3 sessions; playtime accrued with no xp; hiscores row does not move after a PASS;
+  a task is degenerate (progressed but below its rate floor) three sessions running. Channel:
   Telegram DM (the bot stays for DMs) or a home-portal tile once there is something worth
   watching.
 - The community character's discipline is also *etiquette*: one account, batched, no
