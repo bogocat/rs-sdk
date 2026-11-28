@@ -330,3 +330,44 @@ max HP per session instead of more shrimps per session.
 **Still the wall:** food *quantity*. With 3 cooked shrimps a 21-HP bot eats through them
 mid-fight and dies anyway (observed twice). Needs a stock target of ~10 before long sessions,
 plus the safer `(3095,3260)` spot as the default training ground.
+
+## 2026-11-28 (cont.) — research pass: what the ecosystem does better
+
+Looked outside the repo (`docs/METHODS-RESEARCH.md` has the full write-up and links). Sources:
+runebench's published per-task trajectories and costs, OSRSBot (an LLM agent for rs-sdk),
+RS-DayTrader (strategist/operator/developer split), the 2004scape wiki/drop tables.
+
+**Measured, from runebench's own result files** (mean peak xp/min across 5 models, 30-min
+tasks): firemaking 901 · fishing 662 · cooking 612 · woodcutting 565 · thieving 420 ·
+mining 350 · fletching 265 · strength 207 · smithing 183 · defence 152 · ranged 146 ·
+attack 126 · hitpoints 60 · magic 35 · prayer 35. Cheap skills first — which is exactly what
+the breadth policy says, now with numbers behind it.
+
+**Model economics** (same 16 tasks): fable-5 611 mean / $129 · glm-5.3 357 / $16 ·
+deepseek-flash 218 / $5.74 · gemini-3.5-flash-lite 141 / $18 · gpt-5.4-nano 37 / $9.
+
+**Adopted immediately:**
+1. *Stockpile → burst* is the big lever (one run went 80 → 2,025 xp/min by separating
+   gathering from processing). Our chopburn is already that shape; the next step is banking.
+2. *Tiered burning*: the wiki says willows need Firemaking 15 — the **server says 30**
+   (`firemaking.obj`: logs 1/400xp, oak 15/600, willow 30/900, maple 45/1350, yew 60/2025).
+   `chopburn.ts` now picks the best tier the character can both chop and burn (2.25x FM xp
+   per burn at willows).
+3. *Combat: damage first, then burst.* Strength → Attack → Defence (each Strength level
+   multiplies all later xp), plus the fast-retarget shortcut (`sendInteractNpc` at ≤2 tiles
+   instead of `bot.attack`, which pays pathfinding per engagement), on cows (-21 defence).
+   Measured: **24.4 xp/tick and 21 kills in 45 s**, versus 6–8 xp/tick on rats with the
+   porcelain action — a ~3x improvement.
+4. *Repair covers the fishing net* (Gerrant's, Port Sarim, 5 gp): without it the supervisor
+   bounced between "repair" and "food" and never stocked up — found by running it.
+
+**Result:** the first three-consecutive-PASS supervisor run on `w19` — food (+23 levels),
+combat (+33 levels), combat (weak: 0.4 xp/tick). The weak one matches a problem the
+benchmark agents hit too: **the cow field depletes** faster than it respawns, so target
+rotation (not just style) is the next lever.
+
+**SDK quirks worth testing in our fork** (their build had these broken; ours may not):
+`bot.fletchLogs()` (Make X dialog never filled), `withdrawItem(x, -1)` (withdraw-all). Our
+fork implements the count dialog and `allowAll`, so these need a verification run rather
+than a rewrite. Operational traps to keep in mind: MCP calls >3–4 min drop the socket, and a
+background script plus MCP cannot share one bot.

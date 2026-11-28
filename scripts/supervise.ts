@@ -153,6 +153,10 @@ function evalPrecondition(p: string, status: StatusFile | null): boolean {
             return !missing(/tinderbox/i);
         case 'missing_tinderbox':
             return missing(/tinderbox/i);
+        case 'has_net':
+            return !missing(/fishing net/i);
+        case 'missing_net':
+            return missing(/fishing net/i);
         case 'no_food':
             // Edible only: raw fish match a naive /shrimps/ test but cannot be eaten.
             return !status || invCount(status, /^(?!raw )(?=.*(bread|shrimps|meat|trout|salmon|tuna|cake))/i) === 0;

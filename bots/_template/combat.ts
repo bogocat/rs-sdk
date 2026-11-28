@@ -16,7 +16,14 @@ import { stayAlive, survey } from './survival';
 
 const DURATION_MS = Number(process.env.DURATION_MS ?? process.env.WOODCUT_MS ?? 120_000);
 const HUNT = { x: Number(process.env.HUNT_X ?? 3218), z: Number(process.env.HUNT_Z ?? 3230) };
-const TARGETS = /^(giant rat|rat|chicken|duck|goblin|man|woman)$/i;
+const TARGETS = /^(giant rat|rat|chicken|duck|goblin|man|woman|cow)$/i;
+
+// Damage-first pumping (method from the runebench combat traces): combat xp is proportional
+// to damage dealt, so Strength first (raises max hit for every style), then Attack
+// (accuracy), then whatever is left to Defence. Style indices: 0 accurate, 1 aggressive,
+// 2 controlled, 3 defensive.
+const PUMP = (process.env.COMBAT_PUMP ?? 'strength,attack,defence').split(',').map(s => s.trim());
+const STYLE_FOR: Record<string, number> = { attack: 0, strength: 1, controlled: 2, defence: 3 };
 const STYLE = process.env.COMBAT_STYLE !== undefined ? Number(process.env.COMBAT_STYLE) : null;
 
 const skillXp = (sdk: any, name: string) => sdk.getSkill(name)?.experience ?? 0;
@@ -28,8 +35,22 @@ await runScript(async ({ bot, sdk }) => {
     if (!s0?.inGame) throw new Error('not in game');
     const lifeId0 = s0.player?.lifeId;
 
-    // Style 0/1/2/3 = the four combat modes; rotating them levels different skills.
-    if (STYLE !== null) await sdk.sendSetCombatStyle(STYLE).catch(() => {});
+    // Pick the style from the pumping order unless one was pinned: train the earliest
+    // skill in PUMP that is still below its target share, else fall through the list.
+    const styleForPhase = async (): Promise<string> => {
+        const want = Number(process.env.STYLE_LEVELS ?? 0);
+        for (const skill of PUMP) {
+            const lvl = sdk.getSkill(skill)?.baseLevel ?? 1;
+            const attackLvl = sdk.getSkill('attack')?.baseLevel ?? 1;
+            // "Below the others" is the simple proxy for "this is still the multiplier".
+            const target = want > 0 ? want : attackLvl;
+            if (lvl < target) return skill;
+        }
+        return PUMP[PUMP.length - 1] ?? 'defence';
+    };
+    let activeStyle = STYLE ?? STYLE_FOR[await styleForPhase()] ?? 1;
+    await sdk.sendSetCombatStyle(activeStyle).catch(() => {});
+    console.log(`[combat] style ${activeStyle} (${Object.entries(STYLE_FOR).find(([, v]) => v === activeStyle)?.[0]})`);
 
     const walk = await bot.walkTo(HUNT.x, HUNT.z, 6, { timeout: 45_000 });
     if (!walk.success) throw new Error(`cannot reach the hunting ground (${HUNT.x},${HUNT.z}): ${walk.message}`);
@@ -55,6 +76,15 @@ await runScript(async ({ bot, sdk }) => {
             throw new Error(`stalled: no combat xp in ${(st.tick ?? 0) - lastProgressTick} ticks`);
         }
 
+        // Re-pick the style when the pumping phase has been satisfied.
+        if (STYLE === null && attempts > 0 && attempts % 25 === 0) {
+            const next = STYLE_FOR[(await styleForPhase()) as string] ?? 1;
+            if (next !== activeStyle) {
+                activeStyle = next;
+                await sdk.sendSetCombatStyle(activeStyle).catch(() => {});
+            }
+        }
+
         const target = (st.nearbyNpcs ?? [])
             .filter((n: any) => TARGETS.test(n.name))
             .sort((a: any, b: any) => a.distance - b.distance)[0];
@@ -66,7 +96,14 @@ await runScript(async ({ bot, sdk }) => {
         }
 
         attempts++;
-        const res = await bot.attack(target).catch((e: Error) => ({ success: false, message: e.message }));
+        // Fast retarget: at ≤2 tiles, interact directly instead of going through the
+        // porcelain action, which pays pathfinding overhead on every engagement
+        // (runebench finding). Falls back to bot.attack when out of range.
+        const attackOpt = (target.optionsWithIndex ?? []).find((o: any) => /^attack$/i.test(o.text));
+        const res =
+            target.distance <= 2 && attackOpt
+                ? await sdk.sendInteractNpc(target.index, attackOpt.opIndex).catch((e: Error) => ({ success: false, message: e.message }))
+                : await bot.attack(target).catch((e: Error) => ({ success: false, message: e.message }));
         if (!res.success) {
             if (attempts % 5 === 0) console.log(`[combat] attack failed: ${res.message}`);
             await sdk.waitForTicks(2).catch(() => {});
