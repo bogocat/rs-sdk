@@ -677,3 +677,31 @@ far area, or while carrying something pricier than the keep-3, it is not.
 **Also learned:** `MAX_STUN_STREAK` was the wrong primary check — at level 1 eight stuns in a row
 is normal luck, not a wrong target. `stat_random(thieving, success_chance)` from the dbrow is the
 real model; the falsifiable gate is "no xp in 200 ticks".
+
+## 2026-11-28 (later still) — fletching: sourcing logs, and why one bow at a time is slow
+
+**Log sourcing decision (independent, not a quartermaster).** A log is already worth two skills:
+chopping gives Woodcutting (`trees.dbrow`: normal 250, willow 675 server xp) and the *same* log
+gives Fletching (`cut_logs.dbrow`: normal longbow 100 at level 10, willow longbow 415 at level 40).
+A mule would not create xp, only move items between two bots that are both free — and it costs a
+second simultaneous login plus a trade window. Trading *is* implemented (`bot.trade`, `tradeWith`,
+`acceptTrade` + tests), so a quartermaster is a program, not new protocol; it earns its place when
+an input **cannot** be produced in the same session (runes for Magic, bars for smithing, a mould).
+
+The knife, the one input fletching needs, is a **map-placed ground item at (3224,3202)** in
+Lumbridge — `world-index.ts 'knife' --type obj` — so the whole chain is self-contained.
+
+**Measured** (`w06`, one 46 s session, knives+oak logs inherited from earlier sessions):
+`462 ticks, 2 chops, 2 bows, WC +1,250, Fletching +375, 3.52 xp/tick total (0.81 Fletching),
+231 ticks/bow.` That is a *lower bound*, and the reason is visible: `fletchLogs` clicks the named
+product button, i.e. **make 1**. The interface publishes Make X / Make 10 / Make 5 beside each
+product (`sdk/action-quantity.ts:112-130`), so a bow should cost a fraction of 231 ticks once the
+make-N path is used. Instrument the dialog before quoting a fletching rate.
+
+Two bugs found by running (both fixed):
+- oak logs at Fletching 1 are **unfletchable** — `cut_logs.dbrow` has no shaft product for oak and
+  its bows need level 20/25 — so the first version looped on "No fletching product matched".
+  The program now picks a product from (log tier, Fletching level) and drops log tiers it cannot
+  work.
+- a 28/28 pack makes every tree a failure (the chopburn wedge, third sighting). `fletch.ts` drops
+  unstrung bows and unusable logs before chopping and fails loudly if the pack is still full.
