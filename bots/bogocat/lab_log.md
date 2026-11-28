@@ -228,3 +228,35 @@ kind:
 4. an unbounded script phase could outlive the supervisor's timeout, so a wedged action
    left the character logged in and burning playtime (now `SCRIPT_TIMEOUT`, default 600s,
    and the fleet sets it from the batch duration).
+
+## 2026-11-28 (cont.) — first rate measurements, and the axe-loss wall
+
+**Rate table started** (local world, 100 ms ticks). Chop+burn beats pure chop on the
+metric that matters — total level — because the board counts every skill's level equally
+and early levels are nearly free:
+
+| activity | ticks | xp/tick | levels gained |
+|---|---|---|---|
+| chop only | 300–450 | 50–57 | 1 skill |
+| **chop + burn** (`chopburn.ts`, `w17`) | 451 | **68.5** | WC 1→36, FM 1→42 = **77 total levels** |
+
+19 chops + 19 burns in 451 ticks: WC +11,875, FM +19,000 (30,875 xp total). The bench
+maths is in `docs/ACCOUNT-PROGRESSION.md` §0: all 21 skills to level 20 costs 716,100 xp
+for 420 total levels (1,705 xp/level), while one skill to 60 costs 710,080 xp for 60
+levels (11,835 xp/level) — breadth is ~7x more score-efficient, so the policy is "always
+run the best levels-per-tick activity", not "grind woodcutting".
+
+**The axe-loss wall.** Death keeps only the 3 most valuable items. Three bots have now
+lost their axe to a death (`w18`, `w02`, local `bogocat`) and are permanently unable to
+chop: `You do not have an axe which you have the level to use`. There is no repair path
+built — that is M3 (`repair-axe` via Bob's Axes for ~16 gp, or an inter-bot trade on the
+local world). Until then a death is a dead account.
+
+**Spots are part of the rate.** `(3191-3195, 3222-3228)` has two giant spiders: the 45 s
+chop+burn survived at full HP, the follow-up chop run dropped to 6/10 and aborted under
+the HP guard. Spot choice needs to be measured and recorded, not assumed.
+
+**Unsupported claim caught in my own code.** I had written that `withOption: /chop/i`
+combined with `reachable: true` "returned nothing" — the 0-chop run it came from was an
+axeless bot; the filter was never tested against a healthy character. Comment corrected
+rather than left standing as a plausible-sounding reason.

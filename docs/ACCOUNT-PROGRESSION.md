@@ -1,0 +1,230 @@
+# Account progression plan — "always active, always progressing"
+
+Status: plan, 2026-11-28. Supersedes the milestone sketch in `docs/AGENT-DESIGN.md` §5
+(that document stays authoritative for the capability model and trace format).
+Ground truth: `server/engine/src/engine/entity/Player.ts:80-86` (xp curve),
+`server/engine/src/web/pages/hiscores.ts:162-173` (what the board shows),
+`RankedHiscoresWorker.ts:16-19` (rank order), plus the measurements in
+`bots/bogocat/lab_log.md`.
+
+---
+
+## 0. The objective, stated properly (this changes the plan)
+
+The board ranks `ORDER BY total_level DESC, playtime ASC`, where `playtime` is
+**logged-in ticks**, stamped at the tick of a level-up and flushed on logout.
+
+Two consequences, both counterintuitive:
+
+1. **"Always logged in" is a losing strategy on the community server.** Playtime is the
+   tiebreak and only counts ticks you were online; a client sitting idle after its last
+   level-up banks nothing and then charges that idle time to the *next* level-up. The
+   correct duty cycle is: **log in only when there is work, log out the instant the work
+   is done.**
+2. **Breadth beats depth, by ~7x.** Each level costs roughly double the previous one
+   (`delta = level + 2^(level/10)·300`, `Player.ts:82), while every level is worth exactly
+   +1 on the board:
+
+   | plan | xp | total levels | xp per level |
+   |---|---|---|---|
+   | all 21 skills to 20 | 716,100 | 420 | 1,705 |
+   | one skill to 60 | 710,080 | 60 | 11,835 |
+   | one skill to 99 | 10,701,400 | 99 | 108,095 |
+
+   So the policy is not "grind woodcutting". It is: **always run the activity with the
+   best levels-per-tick right now**, which is almost always the lowest-level skill you can
+   train cheaply.
+
+So "ensure they are always active & progressing" means two distinct regimes:
+
+| regime | world | success metric | duty cycle |
+| --- | --- | --- | --- |
+| **canonical** (`bogocat`) | community `rs-sdk.maxbittker.com` | total level per logged-in tick | sessions only; never idle online |
+| **training fleet** (`w01`…) | local world | progression per wall-clock hour | continuous; idle only costs CPU |
+
+---
+
+## 1. Invariants the supervisor must enforce
+
+Every one of these is currently violable, and three of them were violated today.
+
+- **I1 — no login without a task.** A session starts only when a runnable task exists.
+- **I2 — every session ends in a real logout** (`sendClickComponent(2458)`), including
+  failures. A wedged action must not leave the character online (that is a scoring bug).
+- **I3 — every session must prove an effect**: xp delta > 0, or an explicit non-xp
+  objective (bank deposit, gear equipped, quest step). `success: true` from a dispatch is
+  not an effect. On the community character the hiscores row is the external oracle.
+- **I4 — no death.** Death keeps only the 3 most valuable items: today it cost `w18` its
+  axe, which permanently stops woodcutting (`You do not have an axe which you have the
+  level to use`). Pre-empt at 70% HP: eat, disengage, or abort.
+- **I5 — self-repair before training.** If a precondition is missing (axe, tinderbox, food,
+  gold), run the repair task instead of failing the training task.
+- **I6 — bounded and spaced**: one task per session, session ≤ N ticks of *productive*
+  time, one login per session, ≥10 s between logins (`TAKEOVER_MIN_MS`).
+- **I7 — failure accounting**: 3 consecutive failures of the same task ⇒ mark blocked,
+  stop retrying, escalate to operator. No infinite retry loops.
+
+---
+
+## 2. Architecture
+
+```
+plan.json  ──►  supervisor  ──►  bounded batch  ──►  verifier  ──►  ledger
+(goals,          (pick+lock,      (lite runner +      (trace +         (progression
+ preconds,        always logout)   one program)        status +         .json +
+ verifiers)                                             hiscores)        alerts)
+```
+
+**`bots/<bot>/plan.json`** — declarative, not code. An ordered ladder of tasks:
+
+```jsonc
+{"tasks":[
+  {"id":"chopburn","program":"chopburn.ts","skill":"Woodcutting","firemaking":true,
+   "preconditions":["has:bronze axe","has:tinderbox"],"target":{"woodcutting":20,"firemaking":20},
+   "ticks":2000,"why":"65 xp/log in two skills, zero travel"},
+  {"id":"repair-axe","program":"buy.ts","args":{"item":"Bronze axe","npc":"Bob","gold":32},
+   "preconditions":["missing:bronze axe"],"priority":"repair"}
+]}
+```
+
+**Supervisor** (`scripts/supervise.sh` + `sdk/supervise.ts`) — a loop, not a daemon that
+holds a session: resolve preconditions → pick the highest-priority runnable task → acquire
+the bot lock → run `scripts/batch.sh` (which already guarantees the logout, the per-run
+status file and the trace) → verify → update ledger → sleep. On the local world it runs
+continuously; on the community character it is a systemd timer (`*/20`) with a daily
+playtime budget.
+
+**Verifier** — three independent checks, all already built: the trace (did the action
+apply: xp/inventory deltas), `status.json` (per-run verdict, and `RS_STATUS_OUT` for
+attribution), and hiscores (external truth on the community char). A session that reports
+PASS without moving an oracle is a failed session.
+
+**Ledger** (`bots/<bot>/progression.json`) — per task: attempts, successes, xp/tick
+observed (median of last N), ticks spent, levels gained, and `blocked` with a reason. This
+is the input to the rate policy below, and the record an operator reads.
+
+---
+
+## 3. The rate policy (what to run next)
+
+For each trained skill `s`, the expected value of the next block of ticks is:
+
+```
+levels_per_tick(s) = xp_per_tick(s) / marginal_xp(level_s + 1)
+```
+
+where `marginal_xp(L)` comes from the curve (level 10 → 1,520; 20 → 3,050; 30 → 6,070;
+40 → 12,100) and `xp_per_tick(s)` is measured, not assumed. Greedy: always pick the argmax.
+That automatically yields breadth early, depth later, and it self-corrects when a measured
+rate is worse than expected.
+
+Currently measured (local world, 100 ms ticks; the community server pays the same ticks
+per action at 400 ms):
+
+| activity | xp/tick | notes | source |
+| --- | --- | --- | --- |
+| chop trees | 50–57 | one skill | traces, `w11`/`bogocat` |
+| **chop + burn** | **68.5** | 2 skills; 19 logs in 451 ticks → WC +11,875, FM +19,000 = **77 total levels** | `w17`, 2026-11-28 |
+| firemaking alone, fletching, cooking | ? | M2 | — |
+| `throughput.ts` probe (walk loop) | 0 (no xp) | capacity baseline: 380 act/s at 8 bots | 8-bot run |
+
+Chop+burn is the first rung and it demonstrates the breadth point: the same 45 seconds
+that pure chopping spends on one skill at ~55 xp/tick buys **two** skills at 68.5 xp/tick,
+and because both start at level 1 the level gain is front-loaded (WC 1→36, FM 1→42).
+
+**Spot selection is part of the rate.** The trees at `(3191-3195, 3222-3228)` sit next to
+two giant spiders: a 45 s chop+burn survived, but the follow-up pure-chop run dropped to
+6/10 HP and aborted. Candidate spots must be measured once, recorded in `plan.json`, and a
+spot that damages the bot is a spot to stop using.
+
+---
+
+## 4. Failure taxonomy → detection → recovery
+
+Every entry is a failure we have actually seen in the last two days, except where marked.
+
+| failure | detected by | recovery |
+| --- | --- | --- |
+| died, lost axe (seen: `w18`, `bogocat` local, `w02`) | `lifeId` change; `chopTree` message "You do not have an axe" | run `repair-axe`: buy at Bob's Axes (Lumbridge, ~16 gp); if no gold, `earn-gold` (sell logs / rats) — **not built yet** |
+| eaten to death by rats/spiders at Lumbridge (seen twice) | HP < 70% | eat food → retreat to a low-traffic tile → abort if still low; long run: fight back (bronze sword one-shots rats) |
+| tree felled by another bot (seen at 8 bots) | chop failure streak "felled by someone else" | spread bots across spots (`fleet.sh` does); single bot: walk to a fresh cluster |
+| unreachable target (seen: loc 1278) | `reason: cant_reach`, no tick cost | always `findNearbyLoc(..., {reachable: true})`; treat 3 consecutive as "area exhausted" → move |
+| wedged action / silent disconnect | no state update for N ticks | `SCRIPT_TIMEOUT` bound + batch logout recovery (built today) |
+| login takeover / already logged in | login error 5 | back off ≥10 s, one login per session |
+| level-up / quest dialog blocking | `dialog.isOpen` at action start | `dismissBlockingUI()` (built into the actions) |
+| bank/GE needed but empty (willows → banking) | `openBank` fails / preconditions | repair task: walk, deposit, withdraw supplies |
+| upstream client revision bump | runner exit 3 | rebuild clients (`local-world.sh build`), don't retry |
+| nothing left that beats the current best rate | policy argmax returns nothing | stop; escalate with the ledger (that is a "goal reached", not a failure) |
+
+---
+
+## 5. Milestones
+
+Each milestone has a verification, not a deliverable. Effort is my estimate at current
+velocity (the last three were 1-2 hours each).
+
+**M0 — supervisor skeleton (½ day).** `scripts/supervise.sh` + `plan.json` + ledger + lock,
+reusing `batch.sh` unchanged. *AC:* 6 consecutive unattended community sessions, each with
+a per-run status file, each ending `logged-out`, zero idle ticks between them (checked
+against the hiscores playtime delta vs the sum of session durations).
+
+**M1 — trace replay (½ day, carried over).** Re-run a recorded action sequence against the
+recorded state digests so a policy change can be scored without spending playtime.
+*AC:* a replay of a recorded `woodcut` trace reproduces the same action sequence and the
+same xp deltas.
+
+**M2 — the rate table (1 day).** Measure `xp/tick` for: chop, chop+burn, firemaking alone,
+fletching (knife + logs), cooking (shrimp at a fire). *AC:* every activity in the table has
+a measured median from ≥3 traces, and the greedy policy picks a different activity than
+"woodcutting" at least once. This is where breadth-first first shows up as a number.
+
+**M3 — self-repair (1 day).** `repair-axe` (Bob's Axes), `buy-food`, `earn-gold` (sell logs
+to a shop). *AC:* deliberately strip a bot's axe (`tradeWith` it away), run the supervisor,
+and woodcutting resumes within one session without operator input.
+
+**M4 — breadth ladder on the canonical character (2 days).** Run the greedy policy on
+`bogocat` under a daily playtime budget. *AC:* total level rises every session; hiscores
+playtime delta ≈ productive session time (no idle leak); the local training fleet is what
+finds the rates, the community character only *spends* playtime on proven activities.
+
+**M5 — quests where they change the rate (2 days).** Quests are not bulk xp on this board
+(300 xp for a 500-tick walk is ~0.6 xp/tick vs ~50 chopping) — they earn a slot only when
+they unlock a faster loop (a tool, an area, a shop). *AC:* each adopted quest has a
+before/after rate measurement justifying it; quest state read from the journal (there is
+no quest API in `BotWorldState` today, so this is the actual work).
+
+**M6 — learned policy / Jev (later).** Only once M1 traces exist. Jev fits the T1/T3 slot
+(routing a state digest to one of a known action menu), not the planner. Adoption bar is
+the design doc's promotion gate: equal xp/tick and lower failure rate than the script.
+
+---
+
+## 6. Observability and escalation
+
+- `bun scripts/status.ts <bot>` — levels, last batch, hiscores cross-check (exit 2 on
+  mismatch). Extend to read the ledger: `session success rate`, `xp/tick trend`,
+  `ticks idle`.
+- `scripts/watch.sh` for live actions; `bun scripts/trace.ts` for per-run integrity.
+- Escalate to operator when: 3 consecutive failures on one task; no level gained in 3
+  sessions; playtime accrued with no xp; hiscores row does not move after a PASS. Channel:
+  Telegram DM (the bot stays for DMs) or a home-portal tile once there is something worth
+  watching.
+- The community character's discipline is also *etiquette*: one account, batched, no
+  fleets, no chat. The fleet stays on the local world.
+
+---
+
+## 7. Operator decisions needed
+
+1. **Target.** Climb the community board with `bogocat` (one account, batched sessions,
+   polite), and keep the 18-bot local fleet as the *lab* that finds rates? Or make the
+   local world the main game and treat the board as a scoreboard curiosity?
+2. **Budget.** How much logged-in time per day for `bogocat` (e.g. 20 min/day in 3
+   sessions)? The board rewards *not* playing, so this is a real choice, not a throttle.
+3. **Tracking.** `bogocat/rs-sdk` has issues disabled. Mirror these milestones into
+   `bogocat/tower-fleet` as issues (with `area:` labels) so the fleet can dispatch them,
+   or keep them as tasks in this repo?
+
+Defaults I will proceed with if there is no objection: (1) board-first for `bogocat`,
+lab-first for the fleet; (2) ≤30 min logged-in per day, 3 sessions; (3) keep plans in-repo
+as markdown + `plan.json`, no issue tracker.
