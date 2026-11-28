@@ -740,3 +740,36 @@ instead of a session.
 **Upstream candidate:** `bot.fletchLogs(product)` should take a quantity, or click the group's
 quantity button by default — the SDK's name-matching resolver is correct about *which* button is
 named, but "make 1" is the wrong default for a bot.
+
+## 2026-11-28 (night, second pass) — mining, and two ways a session lies about itself
+
+**`bots/_template/mine.ts`** — copper/tin at the south-east Varrock mine (the nearest ore with
+**zero** aggressive spawns within 12 tiles; Lumbridge has none within 40). Five traces, Mining
+1 → 51, no damage taken at all:
+
+| trace | ticks | ore | xp | xp/tick | level |
+| --- | --- | --- | --- | --- | --- |
+| 1 | 450 | (counter broken, see below) | 10,500 | **23.33** | 1→34 |
+| 2 | 467 | 718 (broken) | 7,875 | 16.86 | 35→42 |
+| 3 | 466 | 612 (broken) | 7,438 | 15.96 | 42→46 |
+| 4 | 315 | 11 | 4,813 | 15.28 | 47→49 |
+| 5 | 307 | 11 | 4,812 | 15.67 | 49→51 |
+
+Two bugs, both of the same family — **a counter that could not have been wrong about the thing
+I asked it**:
+
+1. `interactLoc(rock, 'mine')` returns `success: true` for a click that mined nothing, so my
+   "mined" counter read **1,026 ore in 450 ticks** (0.4 ticks/ore — physically impossible). The
+   number that mattered (xp) was always right; the description was fiction. Now only an ore
+   delta counts.
+2. Then the opposite error: the ore lands a tick or more *after* the click (published state
+   lags), so eight fast clicks in a row read as "no ore" and aborted healthy sessions with the
+   rocks in view. Gate on **xp stall** (150 ticks), exactly as `thieve.ts` does — the same trap
+   the HANDOFF lists for quest dialogs and loc swaps, now hit in a production program.
+
+Also: the index names these locs **"Rocks copper ore" / "Rocks tin ore"**, so a `^Rocks$` match
+finds nothing while the rocks sit one tile away — the "check that could have falsified it" rule
+again, this time caught by the run rather than by a doc.
+
+Fleet rate table now has rates for **four skills the hive had never trained**: thieving
+(30–39), fletching (18.7–25 across two skills), mining (15–23), and the quests' Cooking/Prayer.

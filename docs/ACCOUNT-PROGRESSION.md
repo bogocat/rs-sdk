@@ -174,6 +174,7 @@ pricier than the keep-3 — it is not, and that is where the food chain earns it
 | fishing (net, shrimps) | ~1 shrimp / 4-5 ticks incl. retries | spot moves between clicks | `w20` |
 | firemaking alone, fletching, cooking | ? | M2 | — |
 | `throughput.ts` probe (walk loop) | 0 (no xp) | capacity baseline: 380 act/s at 8 bots | 8-bot run |
+| **mining** (copper/tin, SE Varrock; zero hostiles within 12) | **15.3–23.3** | 11 ore per 30 s, 28 ticks/ore, no damage taken across 5 traces; Mining 1→51 | traces `w06`, 30-45 s |
 | **fletching + woodcutting** (self-sourced, make-10) | **18.7–25.0** (2 skills) | 11 bows in 410 ticks; Fletching 1→27 in one session | traces `w06`, 3×40 s |
 | fletching, make-1 (the SDK's named-button path) | 3.5 | 231 ticks/bow — one dialog per item | `w06`, 46 s — the *before* number |
 | fletching only (its own share) | 5.3–6.8 | WC is diluted by the fletching dialog | same traces |
