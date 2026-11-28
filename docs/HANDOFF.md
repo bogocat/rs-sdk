@@ -1,0 +1,144 @@
+# Handoff — bogocat OSRS hive (2026-11-28)
+
+Read this first, then the docs it points at. Everything below was verified on this machine
+today unless marked otherwise.
+
+---
+
+## 1. What this is
+
+We run bots on **LostCity 2004scape** — RuneScape 2 as of **23 November 2004**, engine
+revision 289, forked as [**rs-sdk**](https://github.com/MaxBittker/rs-sdk) (a bot-only research
+emulator; NOT Old School RuneScape, nothing here works on Jagex's servers).
+
+Our fork: **`bogocat/rs-sdk`** at `/root/projects/rs-sdk`, main is level with `upstream/main`
+plus 5 cherry-picked/ported upstream PRs and our own tooling.
+
+Two worlds are in play:
+
+| world | where | who | metric |
+| --- | --- | --- | --- |
+| **community** | `rs-sdk.maxbittker.com` (moved from `rs-sdk-demo.fly.dev`) | the one canonical character, `bogocat` | board is `ORDER BY total_level DESC, playtime ASC` → **levels per logged-in tick** |
+| **local** | tower, `scripts/local-world.sh` (engine `:8888`, gateway `127.0.0.1:7780`) | 21 accounts, free to abuse | wall-clock progress; this is the lab |
+
+## 2. Start here (five commands)
+
+```bash
+cd /root/projects/rs-sdk
+bash scripts/local-world.sh status          # engine + gateway up?
+bun scripts/status.ts w19                    # one bot: levels, last batch, hiscores cross-check
+bash scripts/watch.sh                        # live one-line-per-action trace
+bun scripts/supervise.ts w19 --sessions 3    # run the supervisor (plan.json → batch → verify)
+bun scripts/cost.ts w19 --session <pi-log>   # runtime vs authoring cost, break-even
+```
+
+Watch a bot in a browser: **http://10.89.97.10:8888/vanilla** → New User → walk to Lumbridge
+trees (~3220,3230) or the quiet spot (3095,3260).
+
+## 3. Documents (read in this order)
+
+| doc | what it settles |
+| --- | --- |
+| **`docs/LOCAL-WORLD.md`** | the local world: how to run it, tickrate, watching, per-env profiles, fleet tooling, the game version |
+| **`docs/ACCOUNT-PROGRESSION.md`** | the plan. Board metric maths, breadth-vs-depth (7x), supervisor/plan.json/ledger design, failure taxonomy, cost model, jitter, milestones |
+| **`docs/HERO-QUESTS.md`** | quest ladder as data (`scripts/quests.ts`), members answer, field notes, the quest-dialog bug, next steps |
+| **`docs/METHODS-RESEARCH.md`** | what the ecosystem does better (runebench trajectories, tiered burning, stockpile→burst, damage-first combat), per-skill rate table, model economics |
+| **`docs/COLLABORATION.md`** | the hivemind design (quartermaster + supply runs), the axe-mule experiment, and the recovery-runner roadmap jot |
+| **`docs/UNMERGED-PRS.md`** | every upstream PR worth mining; what we applied and what to port next (#74 quest state → applied today) |
+| **`docs/AGENT-DESIGN.md`** | (pre-existing) capability model, T0–T3 tiers, trace format, promotion rule |
+| **`bots/bogocat/lab_log.md`** | the chronological lab notebook — every measurement and mistake, in order |
+
+## 4. What exists now (inventory)
+
+**Programs** (`bots/_template/`, shared by all bots; `batch.sh` resolves per-bot then template):
+
+| program | status | notes |
+| --- | --- | --- |
+| `bootstrap.ts` | ✅ | skip Tutorial Island; verifies with positive evidence (Lumbridge NPCs present, instructors absent) |
+| `chopburn.ts` | ✅ | chop + burn; **tiered** (normal/oak/willow/maple/yew gated on WC *and* FM from the server's own table) — 47–88 xp/tick |
+| `woodcut.ts` | ✅ | chop with stall guard, HP floor, drop-on-full |
+| `combat.ts` | ✅ | damage-first style pumping (Str→Atk→Def), fast retarget via `sendInteractNpc` at ≤2 tiles — **24 xp/tick**, HP 10→27 |
+| `food.ts` | ✅ | net-fish at (3085,3230) → campfire cook (log + tinderbox). 6 shrimp/session |
+| `repair.ts` | ✅ | axe + tinderbox + **fishing net** (Gerrant's, Port Sarim); sells spare kit for gold; verifies by inventory |
+| `survival.ts` | ✅ | shared helper: eat → fight adjacent → 30% hard floor; jitter + phase-align |
+| `scout.ts` | ✅ | reports trees/NPCs/locs/**ground items** at candidate tiles — how the real chicken/wheat fields were found |
+| `throughput.ts` | ✅ | capacity probe: 380 act/s at 8 bots, engine 58% of one core |
+| `quest-lib.ts` | ✅ | quest framework: ledger, **guarded dialog clicks**, intent scoring, journal oracle, area seek |
+| `quest_cooks.ts` | ◐ | 3/5 stages (accept, milk, egg) — blocked on the unfound windmill |
+| `quest_ghost.ts` | ◐ | 4/5 stages (accept, amulet, coffin, basement) — blocked on the skull's location |
+| `dialog_probe.ts` | 🔧 | instrument: prints each dialog page's options+indices, click result, journal before/after |
+| `eatprobe.ts`, `invprobe.ts` | 🔧 | diagnostics |
+
+**Tooling** (`scripts/`): `local-world.sh` (build/start/stop/status), `batch.sh` (bounded batch:
+always logs out, per-run status, trace, `SCRIPT_TIMEOUT`), `new-bot.sh` (account + tutorial skip),
+`fleet.sh` (N bots concurrently, spot spreading, resource sampling), `supervise.ts` (plan.json →
+task → ledger → escalation → `--unblock`), `status.ts`, `watch.sh`, `trace.ts` (integrity check),
+`ab-gateway.sh`, `cost.ts`, `quests.ts` (quest ladder ranked by levels gained).
+
+**Fleet state:** 21 accounts, all members (the engine auto-upgrades on a members world), all off
+Tutorial Island. Levels range 28→221. Supervisor ledger: 28 sessions, 13 pass / 15 fail, 310
+levels, 243k xp. `bogocat` on the community board: **total level 93, rank 22,053, playtime 26m
+10s**.
+
+## 5. The findings that cost the most to learn (do not re-learn these)
+
+1. **The board rewards not playing.** Playtime is a tiebreak stamped at level-up; idle logged-in
+   ticks get charged to your next level-up. Breadth beats depth ~7x: all 21 skills to 20 = 716k xp
+   for 420 levels; one skill to 60 = 710k xp for 60 levels.
+2. **`sendClickDialog(index)` is broken for option 3+** ("Failed to click dialog option").
+   `clickDialogByText` (guarded by page id + component id) works. Every real quest branch is
+   option 3 of a `p_choice3`. This single bug blocked both hero quests. `quest-lib` now always
+   uses the guarded click and retries `stale_dialog` on the same intent.
+3. **`hasItem` must include equipment.** The ghostspeak amulet is *worn*; an inventory-only check
+   reported it missing, the bot re-ran a conversation that no longer offered it, and blocked
+   itself.
+4. **The wiki is a hint, the server is the spec.** Willows need Firemaking **30** (wiki says 15);
+   Lumbridge's river fishing spot is `_freshfish` (lure), net spots are `_saltfish` and the nearest
+   is (3085,3230); the "northeast of Lumbridge" chicken farm is at (3220-3240, 3290-3300); the
+   wheat field's north edge is the Demon Slayer stone circle; the Lumbridge castle kitchen range is
+   quest-locked. Read `server/content/scripts/**` and `wiki/**` before trusting either.
+5. **Tiered burning is free xp** — server table: logs 1/400, oak 15/600, willow 30/900,
+   maple 45/1350, yew 60/2025. Same tick cost, 2.25x–5x the xp.
+6. **Combat is damage-proportional**: pump Strength (multiplies every later hit), then Attack, then
+   burst on high-HP/low-def targets; retarget with `sendInteractNpc` at ≤2 tiles to skip
+   pathfinding. Worst-case target: an empty cow field (depletes faster than it respawns).
+7. **Death is the real enemy** — it keeps only 3 items, and losing the axe ends an account's
+   usefulness. `survival.ts` (eat/fight) + `repair.ts` (buy axe/net) turned that around; no account
+   has been permanently dead since.
+8. **Timing jitter is not camouflage here** (no anti-cheat). It's for de-synchronising a fleet
+   (same-tick bots fell each other's trees; same-tick logins collide on takeover) and exposing
+   races. Cost is exact: N/2 extra ticks per action.
+9. **Members areas are open** — `LoginServer.ts:514-518` upgrades the account when the world is
+   members, and both our worlds are.
+10. **Runtime is $0**, authoring was **$1.49** for the whole hive (~$0.005/level). LLM-in-the-loop
+    alternatives run 0.9–4.1 xp/tick at $0.002–0.027 per 1k xp; our scripts do 24–88 xp/tick for $0.
+
+## 6. Known bugs / blockers, with the exact next step
+
+| # | blocker | evidence | next step |
+| --- | --- | --- | --- |
+| 1 | **Ghost quest: the skull** | ladder lands at (3104,9576); entry room has Ladder/Statue/Bed/Door only; `ghostskull` has **no spawning script** → it is a map-placed object | explore past the basement door (Door@7 from the entry room), scan `findGroundItem(/skull/i)`; the `Altar slab` loc exists deeper |
+| 2 | **Cook's Assistant: the mill** | no `Hopper`/`Windmill`/`Flour bin` loc in (3150-3245, 3290-3370); wheat field is at (3205-3230, 3340-3355) | scan further north/east (Varrock side) or switch the first hero to Tree Gnome Village (6 choppable logs) |
+| 3 | **Food quantity** | 3 cooked shrimp vs 21+ HP of spider damage | `FOOD_TARGET=10`, relight the campfire when it expires (fire loc vanishes mid-batch) |
+| 4 | **Hivemind is designed, not built** | `docs/COLLABORATION.md` | build the **axe mule**: two bots, one trade, verify on the receiver; then the quartermaster |
+| 5 | **`BUILD_VERIFY=false` still needed** | PR #75 fixed `.loc`, `.obj` still mismatches our content | regenerate the content pack or complete the #75 approach for `.obj` |
+| 6 | **Snapshot/branch hygiene** | merged branches `pr-54/74/75/108/117/118/131`, `cherry/prs`, `quest-state` | deleted at handoff (verify with `git branch`) |
+
+## 7. Upstream contributions worth making
+
+- **File an issue for the option-3 dialog click rejection** — it silently breaks every quest
+  script and cost us hours; the guarded path already works, so it may be a one-line fix in the
+  lite client's index validation.
+- **Offer `quest-lib.ts` + `dialog_probe.ts`** as a starting point for quest scripting (the repo
+  accepts these; #54 was a closed attempt at the same thing).
+- **The `hasItem` equipment pitfall** is worth a note in the SDK docs.
+
+## 8. Repo hygiene / how this session ended
+
+- Everything is committed and pushed to `bogocat/rs-sdk` main.
+- `docs/SESSION-2026-11-28.md` has the chronological changelog of this session.
+- Runtime artifacts (`runs/`, `bots/*/status*.json`, `bots/*/progression.json`,
+  `bots/*/NEEDS-OPERATOR.md`, `bots/*/*.env`) are gitignored; `bots/*/plan.json` and quest ledgers
+  are the durable state.
+- The local world is left **running** (engine + gateway under `local-world.sh`) so the next session
+  can act immediately; `bash scripts/local-world.sh stop` if you want the machine quiet.

@@ -50,3 +50,6 @@ server/engine/data/market.sqlite*
 server/engine/public/bot/
 server/engine/logs/
 bots/*/status.json
+bots/*/status.*.json
+bots/*/NEEDS-OPERATOR.md
+bots/*/progression.json
