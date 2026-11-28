@@ -422,6 +422,14 @@ export async function writeStatus(opts: {
     const p = statusPath(botName);
     mkdirSync(dirname(p), { recursive: true });
     writeFileSync(p, JSON.stringify(status, null, 2) + '\n');
+    // Per-run copy: a supervisor must attribute a verdict to the run that produced it.
+    // Reading bots/<bot>/status.json alone shows the *latest* run, which is how a 4-bot
+    // test reported PASS for a bot whose script never wrote anything.
+    const out = process.env.RS_STATUS_OUT;
+    if (out) {
+        mkdirSync(dirname(out), { recursive: true });
+        writeFileSync(out, JSON.stringify(status, null, 2) + '\n');
+    }
     return status;
 }
 

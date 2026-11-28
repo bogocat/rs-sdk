@@ -181,3 +181,50 @@ via `bootstrap.ts`.
 **Next:** M1's remaining item is trace replay (re-run a recorded action sequence against
 recorded states) — the prerequisite for scoring a policy change instead of an action
 budget. Then M2 (bank loop).
+
+## 2026-11-28 — fleet tooling, account creation, and what actually limits a fleet
+
+**Accounts.** The engine registers a username on first login, so `scripts/new-bot.sh <name>`
+(profile + first login + tutorial clear) is the whole create path: **17 accounts, ~4 s
+each, 17/17 registered and cleared Tutorial Island first try**. `skipTutorial()` is 3
+dialog clicks; passwords live only in gitignored `bot.local.env` files.
+
+Fixed a verification bug found while doing this: `bootstrap.ts` compared `player.x/z`
+against 3200 as the "left the island" test, but those are zone-local coordinates — they
+read `6976,6464` on Tutorial Island and `6976,6976` in Lumbridge, so the check passed
+before the skip and could never fail. It now asserts positive evidence: Lumbridge NPCs
+present (Hans/Cook/Man/Rat), instructors absent, and the move from `(3094,3106)` to
+`(3222,3222)` in world coordinates.
+
+**Capacity** (`scripts/fleet.sh` + `bots/_template/throughput.ts`, a walk loop with no
+combat and no contention, local world at 100 ms):
+
+| bots | verdicts | per bot | aggregate | engine | bot procs | RAM |
+|---|---|---|---|---|---|---|
+| 1 | PASS | 10.0 act/s | 10 | ~10% | — | — |
+| 8 paced | 8/8 | 10.0 act/s | 80 | 48% of a core | ~6.5 cores | ~4.5 GiB |
+| 8 unpaced | 8/8 | 47.6 act/s | 380 | 58% of a core | ~7 cores | 5.0 GiB |
+| 14 paced | 14/14 | 10.0 act/s | 140 | 54% of a core | ~9.3 cores | 7.5 GiB |
+
+So the tick thread is not the limit; ~0.6–0.9 core and ~540–630 MiB per bot (each lite
+client loads the full collision map) is. RAM caps tower at roughly 25 bots from the
+current ~15 GiB free.
+
+**Productive work is the real constraint.** 8 bots chopping at Lumbridge kept tripping on
+the game rather than the harness: "Tree was felled by someone else" (all of them target
+the same cluster), rats chewing a fresh account from 10 to 3 HP, and one death costing the
+axe permanently ("You do not have an axe which you have the level to use"). Same 14 bots
+sustained 140 actions/s on the walk loop, so this is loop design (M2/M3), not capacity.
+
+Four harness bugs fixed on the way, all of the "reported something it had not verified"
+kind:
+1. the fleet table read `bots/<bot>/status.json`, so a bot whose script never wrote
+   anything showed the *previous* run's PASS (now each batch exports `RS_STATUS_OUT` and
+   the table reads that, reporting MISSING otherwise);
+2. the logout-recovery helper overwrote the batch's status file, erasing earned xp (now
+   run with `RS_STATUS=0 RS_TRACE=0`);
+3. `findNearbyLoc(/^tree$/i)` without `reachable: true` returned trees behind fences and
+   the bots burned their whole budget on "no route" (plan-review finding 11, confirmed);
+4. an unbounded script phase could outlive the supervisor's timeout, so a wedged action
+   left the character logged in and burning playtime (now `SCRIPT_TIMEOUT`, default 600s,
+   and the fleet sets it from the batch duration).

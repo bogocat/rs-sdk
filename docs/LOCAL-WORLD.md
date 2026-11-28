@@ -75,6 +75,79 @@ RS_BOT_ENV=bots/bogocat/bot.local.env bash scripts/batch.sh bogocat bootstrap.ts
 starting kit, and logs out. Verified 2026-11-27: lands at Lumbridge `(3222,3222)` with the
 full tutorial kit (bronze axe/pickaxe/sword/dagger, bow + arrows, runes, food).
 
+## Accounts
+
+There is no admin "create account" call: the engine registers a username on the first
+successful login (`LoginServer` player_login auto-register path). So creating an account
+is exactly "connect with a new name + password", which the SDK path already does:
+
+```sh
+scripts/new-bot.sh w42        # profile + first login + tutorial clear, ~4s end to end
+```
+
+That writes `bots/w42/bot.local.env` (mode 600, random password) and copies
+`bootstrap.ts`. Both `*.env` profiles are gitignored; the password exists only there.
+Names must be 1-12 lowercase alphanumerics so a profile can also be used against the
+community server.
+
+Measured 2026-11-28: 17 accounts created this way, every one registered and cleared the
+island first try.
+
+## Tutorial Island
+
+A fresh login spawns on Tutorial Island, where no training script works: `chopTree`
+cannot path to anything and the batch burns its whole budget on "I can't reach that!".
+`bootstrap.ts` calls `skipTutorial()` (3 dialog clicks against the RuneScape Guide),
+waits for the teleport, prints the starting kit, and logs out.
+
+Verification is positive evidence, not a threshold: Lumbridge NPCs present (Hans / Cook /
+Man / Rat) and tutorial instructors absent, with the position moving from Tutorial Island
+`(3094,3106)` to Lumbridge `(3222,3222)`. An earlier version compared `player.x/z` (which
+are zone-local, not world coordinates) against 3200 — those read `6976,6464` on the island
+and `6976,6976` after the skip, so the check passed either way and proved nothing.
+
+## Resetting a bot
+
+Don't. Deleting `server/engine/data/players/main/<name>.sav` does **not** reset the
+character (skills and inventory came back on the next login — player state is also in the
+dev DB), and a bot that died has lost its axe for good. A new name costs ~4s, so create
+one. (If a clean reset becomes worth having, it needs the account row, not just the save.)
+
+## Running a fleet
+
+```sh
+scripts/fleet.sh list                                    # bots with a local profile
+scripts/fleet.sh run woodcut.ts 45000 w11 w12 w13 w14    # concurrent, staggered 1.5s
+scripts/fleet.sh run throughput.ts 15000                  # every local bot
+```
+
+Each bot is its own lite client + script process (the shape the gateway supports). Bots
+are assigned different chop spots (sharing one cluster makes them fell each other's trees
+until all stall), and the run writes `runs/local/fleet-<stamp>/` with per-bot logs, a
+resource CSV, and a table attributed to *that* run's status file (never to
+`bots/<bot>/status.json`, which shows whichever run finished last).
+
+Measured on tower, 2026-11-28, local world at 100ms ticks (`throughput.ts`, a walk loop:
+no combat, no contention):
+
+| bots | verdicts | per bot | aggregate | engine | bot processes | RAM |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | PASS | 10.0 act/s | 10 act/s | ~10% | — | — |
+| 8 (paced) | 8/8 | 10.0 act/s | 80 act/s | 48% of one core | ~6.5 cores | ~4.5 GiB |
+| 8 (unpaced) | 8/8 | 47.6 act/s | 380 act/s | 58% of one core | ~7 cores | 5.0 GiB |
+| 14 (paced) | 14/14 | 10.0 act/s | 140 act/s | 54% of one core | ~9.3 cores | 7.5 GiB |
+
+Paced means one action per game tick, which is what a decision loop actually gets.
+Take-aways: the engine's single tick thread is not the limit (54-58% of one core at 14
+bots); the cost is one lite client per bot (~0.6-0.9 core, ~540-630 MiB — it loads the
+full collision map). RAM is the practical ceiling on tower: ~25 bots from the current
+~15 GiB free, fewer if k3s is busy.
+
+Productive work is a different question. 8 bots chopping at Lumbridge trip over the game,
+not the harness: trees get felled out from under each other ("Tree was felled by someone
+else"), rats chew a fresh account to 3/10 HP, and a death costs the axe permanently. That
+is the M2/M3 work (loop scheduling, food, gear), not capacity.
+
 ## Watching it work
 
 - **Human client (recommended):** `http://10.89.97.10:8888/vanilla` — create your own

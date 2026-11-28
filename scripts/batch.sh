@@ -44,10 +44,17 @@ export RS_TRACE=${RS_TRACE:-1}
 export RS_TRACE_SESSION="$BOT-$STAMP-$(basename "$SCRIPT" .ts)"
 export RS_TRACE_TIER=${RS_TRACE_TIER:-T0}
 export RS_TRACE_ACTOR=${RS_TRACE_ACTOR:-script}
+# Per-run status copy so a supervisor can attribute a verdict to this run, not to
+# whatever the bot last wrote. Read this, never bots/<bot>/status.json, for fleet tables.
+export RS_STATUS_OUT="$RUNS/$BOT-$STAMP-status.json"
 RUNNER_LOG="$RUNS/$BOT-$STAMP-runner.log"
 SCRIPT_LOG="$RUNS/$BOT-$STAMP-script.log"
 
-fail() { echo "[batch] FAIL: $*" >&2; exit 1; }
+fail() {
+    echo "[batch] FAIL: $*" >&2
+    echo "[batch] RESULT bot=$BOT script=$SCRIPT rc=${SCRIPT_RC:-?} verdict=FAIL reason=\"$*\" status=${RS_STATUS_OUT:-} script_log=$SCRIPT_LOG"
+    exit 1
+}
 
 # --- 1. start the headless client -------------------------------------------------
 ( cd "$ROOT/server/webclient" && exec bun src/lite/runner.ts "$BOT" ) >"$RUNNER_LOG" 2>&1 &
@@ -62,7 +69,16 @@ grep -q "Gateway connected, registering as" "$RUNNER_LOG" || { cat "$RUNNER_LOG"
 echo "[batch] client up (pid $RUNNER_PID), running $SCRIPT"
 
 # --- 2. run the script (bounded) --------------------------------------------------
-timeout 600 bun "$ROOT/bots/$BOT/$SCRIPT" >"$SCRIPT_LOG" 2>&1
+# Scripts resolve per-bot first, then from bots/_template/ (shared programs used by
+# every bot in a fleet; new-bot.sh only writes a profile, not a copy of each program).
+PROGRAM="$ROOT/bots/$BOT/$SCRIPT"
+[ -f "$PROGRAM" ] || PROGRAM="$ROOT/bots/_template/$SCRIPT"
+[ -f "$PROGRAM" ] || fail "no script '$SCRIPT' in bots/$BOT/ or bots/_template/" >&2
+# Bounded from the outside: a wedged SDK action (dead client, unreachable target) can
+# otherwise outlive the script's own timeout, and the supervisor then kills the whole
+# batch before it can log out - leaving the character in-game and burning playtime.
+SCRIPT_TIMEOUT=${SCRIPT_TIMEOUT:-600}
+timeout "$SCRIPT_TIMEOUT" bun "$PROGRAM" >"$SCRIPT_LOG" 2>&1
 SCRIPT_RC=$?
 echo "[batch] script rc=$SCRIPT_RC (log: $SCRIPT_LOG)"
 
@@ -77,7 +93,15 @@ if kill -0 "$RUNNER_PID" 2>/dev/null; then
     # client is still up, so a crashed batch costs nothing but the stack trace.
     if ! grep -q "Game session ended (logged-out)" "$RUNNER_LOG"; then
         echo "[batch] no logout yet; running the logout helper before stopping the client" >&2
-        timeout 60 bun "$ROOT/bots/$BOT/logout.ts" >>"$SCRIPT_LOG" 2>&1 || true
+        LOGOUT="$ROOT/bots/$BOT/logout.ts"
+        [ -f "$LOGOUT" ] || LOGOUT="$ROOT/bots/_template/logout.ts"
+        if [ -f "$LOGOUT" ]; then
+            # Not part of the batch's work: keep it out of the run's status/trace, or the
+            # recovery run's empty tally overwrites the xp the batch actually earned.
+            RS_STATUS=0 RS_TRACE=0 RS_STATUS_OUT= timeout 60 bun "$LOGOUT" >>"$SCRIPT_LOG" 2>&1 || true
+        else
+            echo "[batch] WARN: no logout helper (bots/$BOT/ or bots/_template/)" >&2
+        fi
         for _ in $(seq 1 20); do
             kill -0 "$RUNNER_PID" 2>/dev/null || break
             sleep 0.5
@@ -111,3 +135,4 @@ else
     echo "[batch] local world: no hiscores (SERVER=${SERVER:-<blank>})"
 fi
 [ -n "$RS_TRACE_SESSION" ] && echo "[batch] trace: $RUNS/traces/$RS_TRACE_SESSION.jsonl  (status: bun scripts/status.ts $BOT)"
+echo "[batch] RESULT bot=$BOT script=$SCRIPT rc=${SCRIPT_RC:-?} verdict=PASS status=${RS_STATUS_OUT:-} script_log=$SCRIPT_LOG"
