@@ -17,6 +17,7 @@ declare const process: { env: Record<string, string | undefined> };
 
 import { runScript } from '../../sdk/runner';
 import { placed } from './quest-lib';
+import { makeQuantity } from './skill-dialog';
 import { stayAlive } from './survival';
 
 const DURATION_MS = Number(process.env.DURATION_MS ?? 30_000);
@@ -43,6 +44,9 @@ function productFor(sdk: any, logName: string): string | null {
 const DROP_UNUSABLE_LOGS = process.env.DROP_UNUSABLE_LOGS !== '0';
 /** Unstrung bows are dead weight in the pack; drop them to keep the log flow going. */
 const DROP_BOWS_EVERY = Number(process.env.DROP_BOWS_EVERY ?? 5);
+const BOW_OR_SHAFT = /^(unstrung )?(short ?bow|long ?bow)$|arrow shaft/i;
+/** Make 10 at a time: the named button is make-1 and costs a dialog per item (231 ticks/bow). */
+const BATCH = (Number(process.env.FLETCH_BATCH ?? 10) === 5 ? 5 : Number(process.env.FLETCH_BATCH ?? 10) === 1 ? 1 : 10) as 1 | 5 | 10;
 
 const xp = (sdk: any, name: string) => sdk.getSkill(name)?.experience ?? 0;
 const count = (sdk: any, re: RegExp) => (sdk.getState()?.inventory ?? []).filter((i: any) => re.test(i.name)).reduce((n: number, i: any) => n + i.count, 0);
@@ -96,7 +100,8 @@ await runScript(async ({ bot, sdk }) => {
             // Make room before chopping: a full pack makes every tree a failure (the
             // chopburn wedge, measured twice). Only logs/bows are dropped, never tools.
             if ((sdk.getState()?.inventory?.length ?? 0) >= 28) {
-                await bot.dropItem(/unstrung/i, 'all').catch(() => null);
+                // Drop products, never tools: unfletched product is worth nothing to us here.
+                await bot.dropItem(/^(unstrung )?(short ?bow|long ?bow)$|arrow shaft/i, 'all').catch(() => null);
                 const stillFull = (sdk.getState()?.inventory?.length ?? 0) >= 28;
                 if (stillFull) throw new Error('inventory full and nothing droppable - source logs elsewhere or bank');
             }
@@ -123,14 +128,29 @@ await runScript(async ({ bot, sdk }) => {
         }
 
         const product = productFor(sdk, logs!.name)!;
-        const res = await bot.fletchLogs(product);
-        if (res.success) {
-            bows++;
+        // Label the dialog will show for this product, so the group can be found by name.
+        const label = product === 'arrow shaft' ? 'arrow shaft' : product === 'shortbow' ? 'short bow' : 'long bow';
+        const batch = await makeQuantity({
+            bot,
+            sdk,
+            product: label,
+            quantity: BATCH,
+            sourceSlot: sdk.findInventoryItem(/knife/i)!.slot,
+            targetSlot: logs!.slot,
+            productPattern: product === 'arrow shaft' ? /arrow shaft/i : /unstrung.*bow/i,
+        });
+        if (batch && batch.xpGained > 0) {
+            bows += product === 'arrow shaft' ? 0 : Math.max(1, batch.madeAfter - batch.madeBefore);
             fails = 0;
         } else {
-            // A missing dialog option is a level/tier mismatch, not a transient error.
-            if (/option|dialog/i.test(res.message) && ++fails > 3) throw new Error(`fletch failed: ${res.message}`);
-            if (++fails > 10) throw new Error(`fletch failure streak: ${res.message}`);
+            const res = await bot.fletchLogs(product).catch((e: Error) => ({ success: false, message: e.message }));
+            if (res.success) {
+                bows++;
+                fails = 0;
+            } else {
+                if (/option|dialog/i.test(res.message) && ++fails > 3) throw new Error(`fletch failed: ${res.message}`);
+                if (++fails > 10) throw new Error(`fletch failure streak: ${res.message}`);
+            }
         }
     }
 

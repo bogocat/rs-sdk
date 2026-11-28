@@ -705,3 +705,38 @@ Two bugs found by running (both fixed):
   work.
 - a 28/28 pack makes every tree a failure (the chopburn wedge, third sighting). `fletch.ts` drops
   unstrung bows and unusable logs before chopping and fails loudly if the pack is still full.
+
+## 2026-11-28 (night) — the dialog is the rate: fletching 3.5 -> 25 xp/tick
+
+**The measurement that mattered.** `bot.fletchLogs` clicks the button that carries the product's
+*name*, and in every make-X dialog that button is **make 1**. A live dump
+(`bots/_template/fletch_probe.ts`) of the fletching dialog:
+
+```
+1 Make X | 2 Make 10 | 3 Make 5 | 4 "15 Arrow Shafts"
+5 Make X | 6 Make 10 | 7 Make 5 | 8 "Short Bow"
+9 Make X | 10 Make 10 | 11 Make 5 | 12 "Long Bow"
+```
+
+So one bow cost a whole open-click-wait cycle: **231 ticks/bow, 3.52 xp/tick**. Clicking the
+quantity button of the product's own group (`Make 10`, i.e. product index − 2) makes ten:
+
+| trace | ticks | chops/bows | WC xp | Fletch xp | xp/tick | ticks/bow |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | 410 | 12 / 11 | 7,500 | 2,750 | **25.0** | 37.3 |
+| 2 | 422 | 9 / 9 | 5,625 | 2,250 | **18.7** | 46.9 |
+| 3 | 403 | 11 / 11 | 6,875 | 2,750 | **23.9** | 36.6 |
+
+Median 23.9 xp/tick across two skills, Fletching 1 → 34 over three sessions. That is a **6.8x**
+correction from one button, and it is the first measurement where a skill the fleet had never
+trained rivals the woodcutting loop on the board's own currency (Fletching levels are cheap now;
+Firemaking levels are not).
+
+Captured as a reusable helper (`bots/_template/skill-dialog.ts`, `makeQuantity`) because crafting,
+smithing and cooking use the same four-button layout, plus a test
+(`scripts/test/skill-dialog.test.ts`) that pins the live layout so a UI change breaks a test
+instead of a session.
+
+**Upstream candidate:** `bot.fletchLogs(product)` should take a quantity, or click the group's
+quantity button by default — the SDK's name-matching resolver is correct about *which* button is
+named, but "make 1" is the wrong default for a bot.

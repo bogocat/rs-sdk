@@ -174,6 +174,9 @@ pricier than the keep-3 — it is not, and that is where the food chain earns it
 | fishing (net, shrimps) | ~1 shrimp / 4-5 ticks incl. retries | spot moves between clicks | `w20` |
 | firemaking alone, fletching, cooking | ? | M2 | — |
 | `throughput.ts` probe (walk loop) | 0 (no xp) | capacity baseline: 380 act/s at 8 bots | 8-bot run |
+| **fletching + woodcutting** (self-sourced, make-10) | **18.7–25.0** (2 skills) | 11 bows in 410 ticks; Fletching 1→27 in one session | traces `w06`, 3×40 s |
+| fletching, make-1 (the SDK's named-button path) | 3.5 | 231 ticks/bow — one dialog per item | `w06`, 46 s — the *before* number |
+| fletching only (its own share) | 5.3–6.8 | WC is diluted by the fletching dialog | same traces |
 | **thieving** (men/women, Lumbridge) | **30.4–39.2** | untouched skill; 46/154 and 59/146 steals succeeded, **1 HP lost per stun** (server table: `pickpocket.dbrow` — 8 stun ticks, 1 damage, xp 80) | traces `w19`, 2×30 s: level 1→43 |
 | thieving, level 1–32 | 30.4 | 108 stuns in 303 ticks: the cost is food, not time | `runs/w19-*thieve*` |
 | thieving, level 32–43 | 39.2 | success rate improves with level (46/154 → 59/146) | same |
