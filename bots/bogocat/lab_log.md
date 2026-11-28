@@ -635,3 +635,36 @@ abort); `stateAt` is stamped where the state is read, not where the file is writ
 **Still true, now twice-measured:** `chopburn.ts` has no drop-on-full branch. With a 28/28 pack
 it burns a whole session on one chop and the stall guard ends it (session 5 above; `w20`
 earlier at 1.8 xp/tick). `woodcut.ts` has the branch — port it before farming chopburn.
+
+## 2026-11-28 (late) — #4 first measurement: thieving, and the food truth
+
+**Rule adopted after review:** no network lookups for game facts. The repo is the spec
+(`server/content` rs2 + configs + pack, `world-index.ts`, `learnings/`, local `wiki/`). Written
+into HANDOFF §6b. Cost of learning it: I reasoned from memory that travel is "paid every
+session" — it is not, position persists (`PlayerLoading.ts:75` restores x/z from the save), so a
+move is paid once and the supervisor's *lack of a position term* is the real bug (#8 corrected,
+folded into #4).
+
+**`bots/_template/thieve.ts`** — pickpocket men/women at Lumbridge, effect-gated on thieving xp
+(never the dispatch), stall guard on xp (200 ticks), stun-streak valve at 20. Two 30-second
+traces on `w19`, level 1 → 43:
+
+| trace | ticks | steals / attempts | xp | xp/tick | HP floor |
+| --- | --- | --- | --- | --- | --- |
+| 1 (lvl 1→32) | 303 | 46 / 154 | 9,200 | **30.4** | 27 → 17 |
+| 2 (lvl 32→43) | 301 | 59 / 146 | 11,800 | **39.2** | 17 → 11 |
+| 3 | — | — | — | — | **FAIL hp 8/27, food 0** |
+
+Server table behind it (`skill_thieving/configs/pickpocking/pickpocket.dbrow`): man/woman level 1,
+`experience=80` (server units), `stun_ticks=8`, `stun_damage=1`. So a 30-second session ate ~90-108
+damage in stuns. **Thieving is a food activity in disguise** — best single-skill xp/tick measured
+so far, and it cannot run without a food stock. That is the third independent confirmation that
+the food chain (fishing → cooking → carry) is the load-bearing dependency, not a nicety.
+
+First attempt on `w06` (fresh, no food) died down to 3/11 HP and aborted: a fresh account should
+hit `food` before `thieving`, which the supervisor's repair pre-emption already does once food
+has a rate.
+
+**Also learned:** `MAX_STUN_STREAK` was the wrong primary check — at level 1 eight stuns in a row
+is normal luck, not a wrong target. `stat_random(thieving, success_chance)` from the dbrow is the
+real model; the falsifiable gate is "no xp in 200 ticks".

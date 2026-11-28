@@ -148,7 +148,9 @@ rate is worse than expected.
 
 Measured so far (local world, 100 ms ticks; the community server pays the same ticks per
 action at 400 ms). Survival, not speed, is what caps these numbers today: sessions end when
-HP runs out, not when the xp budget does.
+HP runs out, not when the xp budget does. Thieving is the sharpest case — it is the best
+xp/tick of any single untouched skill measured so far (30–39), and it pays for that in HP
+(one damage per stun, 8 stun ticks each), so it is a *food* activity in disguise.
 
 | activity | xp/tick | notes | source |
 | --- | --- | --- | --- |
@@ -159,6 +161,9 @@ HP runs out, not when the xp budget does.
 | fishing (net, shrimps) | ~1 shrimp / 4-5 ticks incl. retries | spot moves between clicks | `w20` |
 | firemaking alone, fletching, cooking | ? | M2 | — |
 | `throughput.ts` probe (walk loop) | 0 (no xp) | capacity baseline: 380 act/s at 8 bots | 8-bot run |
+| **thieving** (men/women, Lumbridge) | **30.4–39.2** | untouched skill; 46/154 and 59/146 steals succeeded, **1 HP lost per stun** (server table: `pickpocket.dbrow` — 8 stun ticks, 1 damage, xp 80) | traces `w19`, 2×30 s: level 1→43 |
+| thieving, level 1–32 | 30.4 | 108 stuns in 303 ticks: the cost is food, not time | `runs/w19-*thieve*` |
+| thieving, level 32–43 | 39.2 | success rate improves with level (46/154 → 59/146) | same |
 
 Chop+burn is the first rung and it demonstrates the breadth point: the same 45 seconds
 that pure chopping spends on one skill at ~55 xp/tick buys **two** skills at 68.5 xp/tick,
