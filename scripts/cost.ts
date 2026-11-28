@@ -21,8 +21,8 @@ import { join } from 'path';
 const ROOT = join(import.meta.dir, '..');
 
 type Ledger = {
-    totals: { sessions: number; passes: number; fails: number; ticks: number; xp: number; levelsGained: number };
-    tasks: Record<string, { attempts: number; passes: number; xpPerTick: number[] }>;
+    totals: { sessions: number; passes: number; aborts?: number; fails: number; ticks: number; xp: number; levelsGained: number };
+    tasks: Record<string, { attempts: number; passes: number; aborts?: number; fails?: number; xpPerTick: number[] }>;
     sessions: Array<{ at: string; task: string; verdict: string; ticks: number; xp: number; levelsGained: number }>;
 };
 
@@ -111,7 +111,7 @@ const num = (n: number, d = 0) => n.toLocaleString(undefined, { minimumFractionD
 console.log(`bot ${bot}  ·  profile ${plan?.profile ?? '?'}`);
 console.log('');
 console.log('runs');
-console.log(`  sessions          ${t.sessions} (${t.passes} pass / ${t.fails} fail)`);
+console.log(`  sessions          ${t.sessions} (${t.passes} pass / ${t.aborts ?? 0} aborted-with-progress / ${t.fails} no-progress)`);
 console.log(`  productive ticks  ${num(t.ticks)}`);
 console.log(`  xp earned         ${num(t.xp)}`);
 console.log(`  levels gained     ${num(t.levelsGained)}`);
@@ -131,7 +131,7 @@ if (ledger.tasks && Object.keys(ledger.tasks).length > 0) {
     for (const [id, rec] of Object.entries(ledger.tasks)) {
         const rates = [...rec.xpPerTick].sort((a, b) => a - b);
         const median = rates.length ? rates[Math.floor(rates.length / 2)] ?? 0 : 0;
-        console.log(`  ${pad(id, 12)}${pad(`${rec.attempts} runs`, 10)}${median.toFixed(2)} xp/tick`);
+        console.log(`  ${pad(id, 12)}${pad(`${rec.attempts} runs`, 10)}${pad(`${rec.passes}p/${rec.aborts ?? 0}a/${rec.fails ?? 0}f`, 10)}${median.toFixed(2)} xp/tick`);
     }
     console.log('');
 }

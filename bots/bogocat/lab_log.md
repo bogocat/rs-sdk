@@ -528,3 +528,52 @@ page to change). The last one only showed up on a fresh account — resume-only 
 
 Result: `w23` Cook's Assistant and `w22` Restless Ghost each complete in one session from
 zero (journal complete, QP +1, Cooking +7,500 / Prayer +28,125 at xpRate 25). `w21` too.
+
+## 2026-11-28 (later) — issue #1: the session verdict was one bit
+
+**Read first:** the supervisor decided PASS/FAIL with `effectProven = xp > 0`
+(`scripts/supervise.ts:349`). Measured the damage before changing anything: 200 per-run status
+files, 39 distinct error messages, 28 ledger sessions. Six message shapes covered almost every
+failure, and the rates said the bit was wrong in both directions — `w17` chopburn earned
+**34,125 xp in 385 ticks (88.6 xp/tick) and was filed FAIL** (aborted on HP, so its rate never
+entered `task.xpPerTick`), while `w19` combat earned **265 xp in 640 ticks (0.41) and was filed
+PASS**.
+
+**What shipped** (`scripts/lib/session-outcome.ts` + `supervise.ts` + `status.ts` + `cost.ts`):
+three facts per session — `progressed` (xp > 0, or a PASS on a repair task per I3), `aborted`
+(classified from the run's own message: hp / stall / precondition / timeout / error, with the
+message→arm table and its counts in the comment), `degenerate` (progressed but under the task's
+xp/tick floor). Verdicts `PASS` / `ABORTED` / `FAIL` / `ERROR`. Rate floor defaults to **1.0
+xp/tick**, chosen from the measured distribution (slowest legitimate session 5.05, the outlier
+0.41) and overridable per task / per plan / by env. One rate sample per session that spent
+ticks. The 3-strike block counts **no-progress** sessions only; a productive abort resets it.
+
+**Rebuild** (`--rebuild`, `--dry-run` first): all 5 ledgers re-derived from their own
+`runs/*-status.json`. 28/28 sessions matched (bot + script + `updated ≤ at`); 6 verdicts
+corrected, 0 unmatched, second pass a no-op. Aggregate went 13p/15f → 15p/6a/10f.
+
+**Two traps found while proving it live** (both are the "check that could not answer"
+pattern again):
+
+1. **A stale `status.local.json` inflates level counts.** The first live session after the
+   change (w19 `food`, 0 ticks) reported "+2 levels" — Attack 31→33 had happened in an
+   *unrecorded* run hours earlier. Level deltas now come from the trace's pre-session digest
+   (`levelsGained()`; the observer's first record carries the state before the first action),
+   falling back to the status comparison only for a run that spent ticks. Rebuild prefers the
+   trace too, which corrected the same inflation in the old entries.
+   Corollary measured the hard way: levels are **not** derivable from xp here — the engine's
+   curve at `xpRate: 25` is not the 1x curve (9300 Attack xp reads level 33, the 1x curve says
+   9), so don't try.
+2. **`chopburn` wedges on a full inventory.** Second live smoke on `w20`: 344 ticks for **one**
+   chop (1.8 xp/tick) because the pack was 28/28 with 24 logs — "Your inventory is too full".
+   `woodcut.ts` has a drop-on-full branch; `chopburn.ts` does not. Above the 1.0 floor, so it
+   still records PASS — the floor is a floor, not a quality gate. Fix belongs with the
+   food/stock changes (#2/#4), not the verdict.
+
+3. **The same staleness hits preconditions, not just levels.** `w19`'s `food` task was selected
+   because `has_net` matched the last recorded status (15:09: `Small fishing net`, `Bronze axe`,
+   `Tinderbox`); the account had died in an *unrecorded* run since and was down to three willow
+   logs when the session started, so the run died on "no small fishing net". Diagnosis is the
+   status file's own history, not a regex disagreement: 15:09 inventory had the kit, 19:42 had
+   none. A stale precondition is a login spent on a task that cannot work — filed as its own
+   issue rather than patched here.

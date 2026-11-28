@@ -6,11 +6,16 @@
 // whether they agree. A PASS whose hiscores row did not move is a bug in our
 // verification, so the mismatch is reported as a FAIL, not a footnote.
 
+import { existsSync, readFileSync } from 'fs';
+import { join } from 'path';
+
 import { readStatusFor } from '../sdk/observe';
+import { median, normalizeLedger, type Ledger } from './lib/session-outcome';
 
 const bot = process.argv[2] ?? 'bogocat';
+const ROOT = join(import.meta.dir, '..');
 
-const pad = (s: string, n: number) => (s.length >= n ? s : s + ' '.repeat(n - s.length));
+const pad = (s: string | number, n: number) => (String(s).length >= n ? String(s) : String(s) + ' '.repeat(n - String(s).length));
 
 const status = readStatusFor(bot);
 if (!status) {
@@ -88,6 +93,33 @@ if (!live) {
     } else if (recorded?.playtime && live.playtime === recorded.playtime) {
         console.log('            UNCHANGED since the last batch — a PASS that does not move this row is not verified');
         process.exitCode = 2;
+    }
+}
+
+// The supervisor's own ledger: the session split the batch verdict cannot express
+// (issue #1). A task can be productive and still abort every session on HP; only the
+// ledger knows the difference between that and a task that makes no progress at all.
+const ledgerPath = join(ROOT, 'bots', bot, 'progression.json');
+if (existsSync(ledgerPath)) {
+    let ledger: Ledger | null = null;
+    try {
+        ledger = normalizeLedger(JSON.parse(readFileSync(ledgerPath, 'utf8')) as Ledger);
+    } catch {
+        ledger = null;
+    }
+    if (ledger && Object.keys(ledger.tasks).length > 0) {
+        const t = ledger.totals;
+        console.log('');
+        console.log(
+            `supervisor  ${t.sessions} sessions: ${t.passes} pass / ${t.aborts} aborted-with-progress / ${t.fails} no-progress`
+        );
+        console.log(`            ${pad('task', 14)}${pad('pass', 6)}${pad('abort', 7)}${pad('fail', 6)}${pad('median xp/tick', 17)}last`);
+        for (const [id, rec] of Object.entries(ledger.tasks)) {
+            const last = rec.last ? `${rec.last.verdict}${rec.last.aborted ? ` (${rec.last.aborted})` : ''}` : '-';
+            console.log(
+                `            ${pad(id, 14)}${pad(rec.passes, 6)}${pad(rec.aborts, 7)}${pad(rec.fails, 6)}${pad(median(rec.xpPerTick).toFixed(2), 17)}${last}${rec.blocked ? '  BLOCKED' : ''}`
+            );
+        }
     }
 }
 
