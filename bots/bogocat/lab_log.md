@@ -577,3 +577,61 @@ pattern again):
    status file's own history, not a regex disagreement: 15:09 inventory had the kit, 19:42 had
    none. A stale precondition is a login spent on a task that cannot work — filed as its own
    issue rather than patched here.
+
+## 2026-11-28 (night) — #2 + #5: quests are supervisor tasks, and preconditions now probe
+
+**What the issues asked for** (#2): quests as plan entries so the fleet climbs the ladder
+unattended; the journal as the effect; never rerun a finished quest; rank quests against
+training by levels-per-tick. (#5, folded in): preconditions were read from a status file that
+only a recorded run writes, so after any unrecorded run they describe the past — `w19` was sent
+on `food` with a 4.5-hour-old "has_net".
+
+**Shipped.** `sdk/observe.ts` now publishes `quests` / `questPoints` / `equipment` / `stateAt` in
+the status file. `computeOutcome` takes a `quest` on the task: journal `complete` = the effect,
+a journal that contradicts a green batch = `ABORTED`, and **no** journal = fall back to the xp
+reward (absence of telemetry may not select a negative claim). `selectTask` has two guards
+against rerunning a done quest (declared precondition + implicit journal check), ranks quests as
+`levels / median(ticks)` where `levels` comes from `reward_xp * 10 * xp_rate` on the server curve,
+and skips them for the degeneracy floor (a one-off is not degenerate for being slow). New
+`bots/_template/probe.ts`: login → publish state → logout. Past `max_status_age_s` (1800s) a
+state precondition is *unknown*, and the supervisor spends one probe session instead of guessing.
+`--dry-run` prints the age of the file it decided on, plus each precondition's verdict and why.
+
+**Acceptance, one unattended run on `w06` (30 → 167 total levels, 5 sessions):**
+
+```
+probe                    PASS   0 xp / 0 ticks        (no status file -> probe first)
+quest:cooks_assistant    PASS   7,500 xp / 596 ticks  +29 levels
+quest:restless_ghost     PASS  28,125 xp / 1053 ticks +46 levels
+chopburn                 PASS  21,000 xp / 730 ticks  +64 levels
+chopburn                 FAIL  stall — no xp observed
+```
+
+Immediately after: `--dry-run` selects `chopburn` only, journal reads both quests `complete`,
+QP 2. Rerun guard verified both ways in `scripts/test/supervise-preconditions.test.ts` (a
+completed quest is not selected even with the precondition removed from the plan).
+
+**Units, finally nailed down.** `UpdateStatEncoder.ts:12` writes `(exp / 10) | 0` to the wire, so
+every xp number the SDK, the ledger and these docs carry is **server xp ÷ 10**. That explains
+the earlier "levels can't be derived from xp" dead end, and it means quest rewards quoted from
+the wiki need `× 10 × xpRate` before they mean anything here: Cook's Assistant is 7,500 in our
+units = 75,000 server xp = Cooking 1 → 28, not "+300 xp". `docs/METHODS-RESEARCH.md`'s
+comparison against runebench's "peak xp/min" is still unverified on this point — do not quote
+our xp/tick against another harness until that is checked.
+
+**Review round 1 (two real bugs, both invisible in the acceptance run):**
+1. `questLevels` mixed units — `status.xp` is client units but the xp curve is server units, so a
+   quest rewarding a skill that already had xp was overstated (level 30 Cooking predicted +23
+   levels instead of +8). Correct for a fresh skill, which is exactly why `w06` looked right.
+2. `questCompleteIn` returned `null` for *both* "no journal" and "journal doesn't list that name",
+   so a plan typo (`Cooks Assistant`) fell through to the xp fallback and could record PASS
+   against a journal that never confirmed the quest. Now: exact match, then shortest substring,
+   else `unlisted` — which refutes with `aborted: incomplete`.
+Also fixed from the same round: a probe session was re-classified as a `train` task by `--rebuild`
+(so a PASSing probe became a no-progress FAIL); a *fresh* status with no journal dead-ended
+instead of probing; a quest that aborts cheaply forever could starve training (now halved per
+abort); `stateAt` is stamped where the state is read, not where the file is written.
+
+**Still true, now twice-measured:** `chopburn.ts` has no drop-on-full branch. With a 28/28 pack
+it burns a whole session on one chop and the stall guard ends it (session 5 above; `w20`
+earlier at 1.8 xp/tick). `woodcut.ts` has the branch — port it before farming chopburn.

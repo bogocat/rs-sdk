@@ -27,16 +27,22 @@
 // Pure functions only: the supervisor owns the fs, this module owns the judgement, and
 // `scripts/test/session-outcome.test.ts` exercises it against the real fixtures.
 
-export type AbortReason = 'hp' | 'stall' | 'precondition' | 'timeout' | 'error';
+export type AbortReason = 'hp' | 'stall' | 'precondition' | 'timeout' | 'incomplete' | 'error';
 
 export type SessionVerdict = 'PASS' | 'ABORTED' | 'FAIL' | 'ERROR';
 
 /** The subset of a per-run status file (`runs/<bot>-<stamp>-status.json`) this module reads. */
 export type StatusFile = {
     updated: string;
+    /** When the state was observed (see sdk/observe.ts). Falls back to `updated`. */
+    stateAt?: string;
     levels: Record<string, number>;
     xp: Record<string, number>;
     inventory: [string, number][];
+    equipment?: [string, number][];
+    /** Quest journal. Absent (not empty) when the client could not publish it. */
+    quests?: Array<{ name: string; status: 'not_started' | 'in_progress' | 'complete' }>;
+    questPoints?: number;
     lastBatch: {
         verdict: 'PASS' | 'FAIL';
         script: string | null;
@@ -47,12 +53,14 @@ export type StatusFile = {
     };
 };
 
-export type TaskPriority = 'repair' | 'train';
+export type TaskPriority = 'repair' | 'quest' | 'train';
 
 export type TaskLike = {
     id: string;
     program: string;
     priority?: TaskPriority;
+    /** Journal name this task exists to complete (e.g. "Cook's Assistant"). */
+    quest?: string;
     /** Below this the session is flagged degenerate. Falls back to the plan, then the default. */
     min_xp_per_tick?: number;
 };
@@ -190,6 +198,46 @@ export function classifyAbort(error: string | null | undefined, batchRc?: number
     return 'error';
 }
 
+/**
+ * Quest journal lookup. `null` means the run could not see the journal (an older client, or a
+ * state that never arrived) - which is not the same fact as "this quest is not complete", and
+ * must not be read as one.
+ */
+export type QuestLookup =
+    /** The journal says it is complete. */
+    | 'complete'
+    /** The journal lists it and it is not complete. */
+    | 'incomplete'
+    /** The journal is present but does not list this name: a plan typo, not a state. */
+    | 'unlisted'
+    /** No journal in this run at all: the question cannot be answered. */
+    | 'unavailable';
+
+export function lookupQuest(quests: StatusFile['quests'] | undefined, name: string): QuestLookup {
+    // An empty journal is indistinguishable from absent telemetry, and a real journal always
+    // lists every quest, so treat it as "could not answer" rather than "nothing is done".
+    if (!quests || quests.length === 0) return 'unavailable';
+    const norm = (v: string) => v.trim().toLowerCase();
+    const want = norm(name);
+    const exact = quests.find(q => norm(q.name) === want);
+    const pick = exact ?? (() => {
+        // Fall back to a literal substring match (plans say "Restless Ghost", the journal says
+        // "The Restless Ghost"), and take the shortest match so "X" never beats "X II".
+        const hits = quests.filter(q => norm(q.name).includes(want)).sort((a, b) => a.name.length - b.name.length);
+        return hits[0];
+    })();
+    if (!pick) return 'unlisted';
+    return pick.status === 'complete' ? 'complete' : 'incomplete';
+}
+
+/** Convenience for effects: `true` completed, `false` refuted, `null` unanswerable. */
+export function questCompleteIn(quests: StatusFile['quests'] | undefined, name: string): boolean | null {
+    const found = lookupQuest(quests, name);
+    if (found === 'complete') return true;
+    if (found === 'unavailable') return null;
+    return false;
+}
+
 // ---------------------------------------------------------------------------
 // One session → one outcome.
 // ---------------------------------------------------------------------------
@@ -224,22 +272,40 @@ export function computeOutcome(opts: {
     const ticks = status.lastBatch.ticks ?? 0;
     const xpPerTick = ticks > 0 ? xp / ticks : 0;
     const batchPassed = status.lastBatch.verdict === 'PASS' && batchRc === 0;
+    // A quest's effect is the journal, not the xp: the reward can land in a skill that was
+    // already trained, and a stage-completing session can earn nothing at all.
+    const questFound = task.quest ? lookupQuest(status.quests, task.quest) : null;
+    // 'unavailable' is a string, not null: it must map to "could not answer", not to "no".
+    const questDone = questFound === null || questFound === 'unavailable' ? null : questFound === 'complete';
     // I3: xp is the effect for a training task; a repair task's objective is explicitly
     // non-xp (buy the axe, cook the shrimp), so its evidence is the batch's own verdict.
-    const progressed = xp > 0 || (task.priority === 'repair' && batchPassed);
-    // Unknown rate (no ticks) is not evidence of a bad rate.
-    const degenerate = progressed && ticks > 0 && task.priority !== 'repair' && xpPerTick < floor;
+    const progressed = xp > 0 || questDone === true || (task.priority === 'repair' && batchPassed);
+    // Unknown rate (no ticks) is not evidence of a bad rate. One-off objectives (repair, quest)
+    // are legitimately slow - a quest is paid for once, so a low rate is not degeneracy.
+    const degenerate =
+        progressed && ticks > 0 && task.priority !== 'repair' && task.priority !== 'quest' && xpPerTick < floor;
     const error = status.lastBatch.error ?? null;
 
     let verdict: SessionVerdict;
-    if (!progressed) verdict = 'FAIL';
+    if (task.quest && questDone === false) {
+        // The journal is the authority and it says the quest is not done, whatever the xp says.
+        verdict = progressed ? 'ABORTED' : 'FAIL';
+    } else if (!progressed) verdict = 'FAIL';
     else if (batchPassed && !degenerate) verdict = 'PASS';
     else verdict = 'ABORTED';
 
+    // A clean exit whose journal still says the quest is not done is an abort with a name: it
+    // is not a reasonless ABORTED, and the ledger must say why.
+    const questIncomplete = questFound === 'incomplete' || questFound === 'unlisted';
+    const aborted = batchPassed
+        ? questIncomplete
+            ? ('incomplete' as AbortReason)
+            : null
+        : (classifyAbort(error, batchRc) ?? (questIncomplete ? ('incomplete' as AbortReason) : null));
     return {
         verdict,
         progressed,
-        aborted: batchPassed ? null : classifyAbort(error, batchRc),
+        aborted,
         degenerate,
         xp,
         ticks,
@@ -432,6 +498,9 @@ export function shouldBlock(rec: TaskRecord, threshold = 3): boolean {
 // runs by bot + script + `status.updated <= session.at`, latest first. Returns what changed
 // so the operator sees the correction instead of trusting it.
 // ---------------------------------------------------------------------------
+/** Synthetic tasks the supervisor can run that never appear in a plan. */
+export const SYNTHETIC_TASKS: TaskLike[] = [{ id: 'probe', program: 'probe.ts', priority: 'repair' }];
+
 export type RunStatus = {
     path: string;
     updated: string;
@@ -497,7 +566,9 @@ export function rebuildLedger(opts: {
     runs: RunStatus[];
     plan?: { default_min_xp_per_tick?: number };
 }): RebuildResult {
-    const byId = new Map(opts.tasks.map(t => [t.id, t]));
+    // Synthetic tasks (the probe) never appear in plan.json but must keep their kind, or a
+    // rebuild re-derives a PASSing probe as a no-progress FAIL and inflates the fail count.
+    const byId = new Map([...SYNTHETIC_TASKS, ...opts.tasks].map(t => [t.id, t]));
     const matched = matchSessionsToRuns(opts.ledger.sessions, opts.runs);
     const changes: RebuildChange[] = [];
     const unmatched: RebuildResult['unmatched'] = [];
