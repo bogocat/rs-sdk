@@ -665,6 +665,15 @@ First attempt on `w06` (fresh, no food) died down to 3/11 HP and aborted: a fres
 hit `food` before `thieving`, which the supervisor's repair pre-emption already does once food
 has a rate.
 
+**Correction (same session, better model):** calling thieving a "food activity" overstates it.
+The operator's point is right and the server agrees: respawn is `p_teleport(map_findsquare(0_50_50_21_18,
+0, 2, …))` = **(3221±2, 3218±2)** (`player/scripts/death.rs2:50`) — Lumbridge centre, i.e. on top
+of the men/women — with the 3 priciest items kept and everything else dropping at the death tile
+for `lootdrop_duration = 200` ticks. So a thieving death costs ~10 ticks of walking and nothing
+else, and food's value is *session length*, not survival. What matters is a per-area death cost:
+`walk_back + items beyond keep-3 + loot lost if walk_back > 200 ticks`. Near home that is ~0; in a
+far area, or while carrying something pricier than the keep-3, it is not.
+
 **Also learned:** `MAX_STUN_STREAK` was the wrong primary check — at level 1 eight stuns in a row
 is normal luck, not a wrong target. `stat_random(thieving, success_chance)` from the dbrow is the
 real model; the falsifiable gate is "no xp in 200 ticks".

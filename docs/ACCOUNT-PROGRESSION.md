@@ -150,7 +150,20 @@ Measured so far (local world, 100 ms ticks; the community server pays the same t
 action at 400 ms). Survival, not speed, is what caps these numbers today: sessions end when
 HP runs out, not when the xp budget does. Thieving is the sharpest case — it is the best
 xp/tick of any single untouched skill measured so far (30–39), and it pays for that in HP
-(one damage per stun, 8 stun ticks each), so it is a *food* activity in disguise.
+(one damage per stun, 8 stun ticks each). **Food buys session length there, not survival:** a
+death in Lumbridge respawns you at (3221±2, 3218±2) — on top of the thieving targets — keeps the
+three priciest items, and drops the rest at the death tile for `lootdrop_duration` = 200 ticks
+(`player/scripts/death.rs2`, `drop tables/configs/lootdrop.constant`). Death cost is a property
+of the *area*, not a constant:
+
+```
+death_cost(area) = walk_back(respawn → area)
+                 + value of items beyond the keep-3
+                 + loot lost when walk_back > lootdrop_duration (200 ticks)
+```
+
+At Lumbridge that is ~10 ticks and nothing lost. In a distant area — or carrying something
+pricier than the keep-3 — it is not, and that is where the food chain earns its place.
 
 | activity | xp/tick | notes | source |
 | --- | --- | --- | --- |
