@@ -38,9 +38,11 @@ const BOT = process.env.BOT_USERNAME ?? 'bot';
 // not single tiles: chickens and cows wander, and a rebuilt map moves the spawn cluster.
 const COOK = { x: 3209, z: 3215 }; // Lumbridge castle kitchen, ground floor
 const CHICKEN_SPOTS = [
-    { x: 3185, z: 3277 },
-    { x: 3195, z: 3285 },
-    { x: 3175, z: 3270 },
+    // Scouted 2026-11-28: chickens + eggs on the ground live here, not at the wiki's
+    // "northeast of Lumbridge" note (that coordinate is ~40 tiles off on this map).
+    { x: 3230, z: 3295 },
+    { x: 3225, z: 3300 },
+    { x: 3240, z: 3290 },
 ];
 const COW_SPOTS = [
     { x: 3255, z: 3280 }, // Lumbridge cow field (verified by the combat runs)
@@ -48,13 +50,17 @@ const COW_SPOTS = [
     { x: 3265, z: 3270 },
 ];
 const WHEAT_SPOTS = [
-    { x: 3160, z: 3295 },
-    { x: 3155, z: 3305 },
-    { x: 3165, z: 3290 },
+    // Wheat field scouted at (3205-3230, 3340-3355); dark wizards patrol the north edge.
+    { x: 3205, z: 3345 },
+    { x: 3215, z: 3350 },
+    { x: 3210, z: 3340 },
 ];
 const WINDMILL_SPOTS = [
-    { x: 3164, z: 3305 },
-    { x: 3160, z: 3315 },
+    // Not yet located; the mill should stand at the north end of the wheat field.
+    { x: 3225, z: 3362 },
+    { x: 3235, z: 3358 },
+    { x: 3215, z: 3368 },
+    { x: 3245, z: 3365 },
 ];
 
 await runScript(async ({ bot, sdk }) => {
