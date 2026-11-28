@@ -19,6 +19,7 @@ bots/*/*
 !bots/_template/
 !bots/*/*.ts
 !bots/*/*.md
+!bots/*/plan.json
 bots/*/bot.env
 # Env profiles per server (local/community). Same credentials rule: never tracked.
 bots/*/*.env

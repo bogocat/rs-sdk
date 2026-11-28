@@ -1,6 +1,7 @@
 declare const process: { env: Record<string, string | undefined> };
 
 import { runScript } from '../../sdk/runner';
+import { stayAlive, survey } from './survival';
 
 // Phase 1: bounded woodcutting batch. Chops, drops logs when full, logs out at the end.
 // The batch is time-bounded on purpose: playtime is the hiscore tiebreak, so every
@@ -27,7 +28,9 @@ const TREE_AREA = {
 // A giant spider next to the Lumbridge trees killed a 10-minute batch on 2026-11-27:
 // it dropped the axe, and every later chop failed with "You do not have an axe".
 // Dying is worse than stopping, because death costs the gear.
-const MIN_HP_FRAC = Number(process.env.MIN_HP_FRAC ?? 0.7);
+// Aligned with survival.ts: the working floor is 50% (a 10 HP account with no reliable
+// food cannot afford a 70% gate), and survival.ts throws at the 30% hard floor.
+const MIN_HP_FRAC = Number(process.env.WORK_HP_FRAC ?? 0.5);
 // Retreat target: the quiet trees west of the Lumbridge spawn, NOT the spawn itself -
 // the spawn tile is where the rats are (observed: a retreat to (3222,3222) kept losing hp).
 const RETREAT = { x: Number(process.env.RETREAT_X ?? 3193), z: Number(process.env.RETREAT_Z ?? 3226) };
@@ -46,36 +49,30 @@ await runScript(async ({ bot, sdk }) => {
     let drops = 0;
     let fails = 0;
     let totalChopMs = 0;
+    let lastXp = xp0;
+    let lastXpTick = s0.tick ?? 0;
     const treesSeen = new Set<string>();
 
     while (Date.now() - start < DURATION_MS) {
         const st = sdk.getState();
         if (st?.player?.lifeId !== lifeId0) throw new Error(`died (lifeId ${lifeId0} -> ${st?.player?.lifeId})`);
         if (!st?.inGame) throw new Error('lost game session');
-        const hp = st?.player?.hp ?? 0;
-        const maxHp = st?.player?.maxHp || 10;
-        if (maxHp > 0 && hp / maxHp < MIN_HP_FRAC) {
-            // Stopping is not enough: something is hitting us. Eat if we have food, then
-            // walk out of range, and only give up if that fails. A death drops the axe and
-            // every later chop fails with "You do not have an axe", which is worse than a
-            // short retreat.
-            // Eat everything edible, then step away from whatever is hitting us.
-            for (let bites = 0; bites < 6; bites++) {
-                const s2 = sdk.getState();
-                if ((s2?.player?.hp ?? 0) / maxHp >= MIN_HP_FRAC) break;
-                const food = (s2?.inventory ?? []).find((i: any) => /bread|shrimps|meat|fish/i.test(i.name));
-                if (!food) break;
-                await bot.eatFood(food.name).catch(() => {});
-            }
-            const retreat = await bot
-                .walkTo(RETREAT.x, RETREAT.z, 6, { timeout: 20_000 })
-                .catch(() => ({ success: false, message: 'walk failed' }));
-            const hp2 = sdk.getState()?.player?.hp ?? 0;
-            if (!retreat.success || hp2 / maxHp < MIN_HP_FRAC) {
-                throw new Error(`hp ${hp2}/${maxHp} below ${MIN_HP_FRAC * 100}% after retreating to (${RETREAT.x},${RETREAT.z}): ${retreat.message}`);
-            }
-            console.log(`[woodcut] retreated to (${RETREAT.x},${RETREAT.z}) at ${hp2}/${maxHp} hp`);
-            continue;
+        await stayAlive(bot, sdk, msg => console.log(`[woodcut] ${msg}`));
+        const hpNow = survey(sdk);
+        if (hpNow.frac < MIN_HP_FRAC) {
+            // stayAlive() has already eaten and killed anything adjacent; if we are still
+            // under the floor, this session is not safe to continue.
+            throw new Error(`hp ${hpNow.hp}/${hpNow.maxHp} below ${MIN_HP_FRAC * 100}% after eating/fighting`);
+        }
+
+        // Stall guard: a session that spends its budget fighting or walking is a failed
+        // session that also costs playtime, so bail as soon as it is provable.
+        const wcNow = wc(sdk)?.experience ?? 0;
+        if (wcNow > lastXp) {
+            lastXp = wcNow;
+            lastXpTick = st.tick ?? lastXpTick;
+        } else if ((st.tick ?? 0) - lastXpTick > Number(process.env.STALL_TICKS ?? 120)) {
+            throw new Error(`stalled: no woodcutting xp in ${(st.tick ?? 0) - lastXpTick} ticks`);
         }
 
         if ((st.inventory?.length ?? 0) >= LOGS_DROP_AT) {

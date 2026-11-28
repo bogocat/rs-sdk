@@ -1,6 +1,7 @@
 declare const process: { env: Record<string, string | undefined> };
 
 import { runScript } from '../../sdk/runner';
+import { stayAlive } from './survival';
 
 // Measure the cheapest early progression loop: chop a log, burn it, repeat.
 //
@@ -38,6 +39,7 @@ await runScript(async ({ bot, sdk }) => {
         const st = sdk.getState();
         if (!st?.inGame) throw new Error('lost game session');
         if (st.player?.lifeId !== lifeId0) throw new Error('died during chopburn');
+        await stayAlive(bot, sdk, msg => console.log(`[chopburn] ${msg}`));
 
         // Plain name + reachable match, same as woodcut.ts. (An earlier comment here
         // blamed `withOption` for a 0-chop run; that run was an axeless bot - the filter

@@ -118,13 +118,15 @@ where `marginal_xp(L)` comes from the curve (level 10 → 1,520; 20 → 3,050; 3
 That automatically yields breadth early, depth later, and it self-corrects when a measured
 rate is worse than expected.
 
-Currently measured (local world, 100 ms ticks; the community server pays the same ticks
-per action at 400 ms):
+Measured so far (local world, 100 ms ticks; the community server pays the same ticks per
+action at 400 ms). Survival, not speed, is what caps these numbers today: sessions end when
+HP runs out, not when the xp budget does.
 
 | activity | xp/tick | notes | source |
 | --- | --- | --- | --- |
 | chop trees | 50–57 | one skill | traces, `w11`/`bogocat` |
-| **chop + burn** | **68.5** | 2 skills; 19 logs in 451 ticks → WC +11,875, FM +19,000 = **77 total levels** | `w17`, 2026-11-28 |
+| **chop + burn** | **68.5–88.6** | 2 skills; 19 logs in 451 ticks → WC +11,875, FM +19,000 = **77 total levels** | `w17`, `w18`, `w11` |
+| chop + burn, contested spot | 46.9 | same program, fighting between chops | `w11` |
 | firemaking alone, fletching, cooking | ? | M2 | — |
 | `throughput.ts` probe (walk loop) | 0 (no xp) | capacity baseline: 380 act/s at 8 bots | 8-bot run |
 
@@ -163,7 +165,11 @@ Every entry is a failure we have actually seen in the last two days, except wher
 Each milestone has a verification, not a deliverable. Effort is my estimate at current
 velocity (the last three were 1-2 hours each).
 
-**M0 — supervisor skeleton (½ day).** `scripts/supervise.sh` + `plan.json` + ledger + lock,
+**M0 — supervisor skeleton (½ day).** ✅ SHIPPED 2026-11-28: `scripts/supervise.ts` +
+`bots/<bot>/plan.json` + ledger + lock + escalation (`bots/<bot>/NEEDS-OPERATOR.md`,
+cleared with `--unblock`). Verified: 3-session unattended runs, repair pre-empting
+training, and a deliberately broken task escalating after 3 failures instead of retrying
+forever. Original scope: `scripts/supervise.sh` + `plan.json` + ledger + lock,
 reusing `batch.sh` unchanged. *AC:* 6 consecutive unattended community sessions, each with
 a per-run status file, each ending `logged-out`, zero idle ticks between them (checked
 against the hiscores playtime delta vs the sum of session durations).
@@ -178,9 +184,14 @@ fletching (knife + logs), cooking (shrimp at a fire). *AC:* every activity in th
 a measured median from ≥3 traces, and the greedy policy picks a different activity than
 "woodcutting" at least once. This is where breadth-first first shows up as a number.
 
-**M3 — self-repair (1 day).** `repair-axe` (Bob's Axes), `buy-food`, `earn-gold` (sell logs
-to a shop). *AC:* deliberately strip a bot's axe (`tradeWith` it away), run the supervisor,
-and woodcutting resumes within one session without operator input.
+**M3 — self-repair (1 day).** ◐ PARTIAL 2026-11-28. `repair.ts` is shipped and verified
+end to end: `w18`, stripped to 3 items by a death, sold a bronze sword and wooden shield at
+the Lumbridge general store (18 gp), bought the 16 gp bronze axe and a 1 gp tinderbox from
+Bob, and verified the axe in the inventory. `buy-food` is **not** working: `food.ts`
+(net-fish → cook on the Lumbridge range) dispatches the fishing interaction, the server
+accepts it, and no fish arrives — 0 raws over 6 attempts, cause unidentified. That gap is
+now the binding constraint: a 10-HP account takes 2 damage per spider fight and has no way
+to heal, so long sessions die. Original AC:
 
 **M4 — breadth ladder on the canonical character (2 days).** Run the greedy policy on
 `bogocat` under a daily playtime budget. *AC:* total level rises every session; hiscores

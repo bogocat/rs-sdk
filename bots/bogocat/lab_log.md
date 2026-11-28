@@ -260,3 +260,38 @@ the HP guard. Spot choice needs to be measured and recorded, not assumed.
 combined with `reachable: true` "returned nothing" — the 0-chop run it came from was an
 axeless bot; the filter was never tested against a healthy character. Comment corrected
 rather than left standing as a plausible-sounding reason.
+
+## 2026-11-28 (cont.) — M0 supervisor + M3 axe repair shipped; food is the wall
+
+**M0 supervisor** (`scripts/supervise.ts`): reads `bots/<bot>/plan.json`, picks the
+highest-priority runnable task (repair pre-empts training), runs it through the normal
+`batch.sh` path so the logout/per-run status/trace are inherited, verifies the effect, and
+writes `bots/<bot>/progression.json`. Three consecutive failures block the task and emit
+`NEEDS-OPERATOR.md` (verified with a deliberately missing program). `--unblock` clears it;
+the lock file makes two supervisors on one bot impossible. Per-world status files
+(`status.local.json` / `status.community.json`) stop a local session from satisfying a
+community precondition.
+
+**M3 axe repair works.** `w18`, reduced to 3 items by a death, ran `repair.ts`: sold a
+bronze sword (10 gp) and wooden shield (8 gp) at the Lumbridge general store, bought the
+16 gp bronze axe from Bob plus a 1 gp tinderbox, and verified the axe in the inventory.
+The supervisor now selects it automatically, because the failed session's own status file
+shows the missing axe.
+
+**Survival is now part of the loop**, not a guard: `bots/_template/survival.ts` eats when
+hurt, kills anything adjacent (a level-2 spider dies in one hit), and only stops the
+session at 30% HP. Effect on the rate: contested-spot chop+burn fell from ~88 to ~47
+xp/tick because the bot spends ticks fighting; the quiet spot at `(3095,3260)` (scouted:
+9 trees, zero aggressive NPCs) still yields 47-80.
+
+**Food is the binding constraint, and it is not solved.** A 10-HP account takes ~2 damage
+per spider fight and never heals; `food.ts` (net-fish at the river → cook on the Lumbridge
+range) dispatches the fishing interaction and the server accepts it but no fish arrives
+(0 raw shrimps over 6 attempts, with 18/28 inventory slots free and the net in the pack).
+Not understood yet. Until it works, sessions are capped by HP, not by the xp budget.
+
+Three own-tooling bugs found and fixed on the way, all of the "believed it was disabled"
+kind: `RS_STATUS=0` is the *string* "0", so the logout helper kept overwriting the batch's
+verdict with PASS (now parsed with `envFlag`); the fleet report inherited a previous run's
+verdict (per-run `RS_STATUS_OUT`); and the food matcher counted **raw** shrimps as edible,
+so the bot reported "food: 3" while starving at 1/10 HP.

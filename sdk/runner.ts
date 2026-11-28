@@ -3,7 +3,7 @@
 
 import { BotSDK, deriveGatewayUrl } from './index';
 import { BotActions } from './actions';
-import { createObserver, writeStatus, type ObserverHandle } from './observe';
+import { createObserver, envFlag, writeStatus, type ObserverHandle } from './observe';
 import { executionContext, abortable } from './execution-context';
 import { initPathfinding } from './pathfinding';
 import { formatWorldStateSummary } from './formatter';
@@ -350,7 +350,9 @@ export async function runScript(
 
     // Create script context. RS_TRACE/RS_STATUS opt into the observation layer
     // (docs/AGENT-DESIGN.md §3-4): a recording bot proxy plus a persisted status file.
-    const observe = process.env.RS_TRACE || process.env.RS_STATUS ? createObserver({ bot, sdk }) : null;
+    // envFlag, not a truthiness check: `RS_STATUS=0` is the *string* "0", which is truthy,
+    // so a supervisor disabling the layer for a helper run must not be ignored.
+    const observe = envFlag('RS_TRACE') || envFlag('RS_STATUS') ? createObserver({ bot, sdk }) : null;
     const ctx: ScriptContext = {
         bot: observe ? observe.bot : bot,
         sdk,
@@ -496,7 +498,7 @@ export async function runScript(
 
     // Persist status.json before returning: the batch verdict, its effect, and any
     // anomaly the run itself can prove. Hiscores is read here too (null on a local world).
-    if (observe && process.env.RS_STATUS) {
+    if (observe && envFlag('RS_STATUS')) {
         const tally = (observe as ObserverHandle).stop();
         try {
             await writeStatus({

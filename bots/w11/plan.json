@@ -1,0 +1,50 @@
+{
+  "bot": "w11",
+  "profile": "local",
+  "sessions": 2,
+  "session_gap_s": 10,
+  "tasks": [
+    {
+      "id": "repair",
+      "program": "repair.ts",
+      "priority": "repair",
+      "preconditions": [
+        "missing_axe"
+      ],
+      "duration_ms": 120000
+    },
+    {
+      "id": "chopburn",
+      "program": "chopburn.ts",
+      "priority": "train",
+      "preconditions": [
+        "has_axe",
+        "has_tinderbox"
+      ],
+      "target": {
+        "Firemaking": 30
+      },
+      "duration_ms": 30000,
+      "env": {
+        "CHOP_X": "3095",
+        "CHOP_Z": "3260"
+      }
+    },
+    {
+      "id": "woodcut",
+      "program": "woodcut.ts",
+      "priority": "train",
+      "preconditions": [
+        "has_axe"
+      ],
+      "target": {
+        "Woodcutting": 70
+      },
+      "duration_ms": 30000,
+      "env": {
+        "CHOP_X": "3095",
+        "CHOP_Z": "3260"
+      }
+    }
+  ]
+}

@@ -126,7 +126,7 @@ export type TraceTally = {
     ticks: number;
 };
 
-function envFlag(name: string): boolean {
+export function envFlag(name: string): boolean {
     const v = (process.env[name] ?? '').toLowerCase();
     return v === '1' || v === 'true' || v === 'yes' || v === 'on';
 }
@@ -262,6 +262,8 @@ export type BotStatus = {
     levels: Record<string, number>;
     xp: Record<string, number>;
     pos: [number, number] | null;
+    /** Inventory at the end of the session: the supervisor's precondition input. */
+    inventory: [string, number][];
     hiscores: { playtime: string | null; overallLevel: number | null; overallRank: number | null; readAt: string | null; error?: string } | null;
     lastBatch: {
         script: string | null;
@@ -287,12 +289,19 @@ export type BotStatus = {
 
 const HISTORY_LIMIT = 20;
 
-function statusPath(botName: string): string {
-    return join(REPO_ROOT, 'bots', botName, 'status.json');
+/** Which world a run belonged to. Local and community state must never be confused. */
+export type WorldKind = 'local' | 'community';
+
+export function worldKind(server = process.env.SERVER ?? ''): WorldKind {
+    return !server || server === 'localhost' || server.startsWith('localhost:') ? 'local' : 'community';
 }
 
-function readStatus(botName: string): BotStatus | null {
-    const p = statusPath(botName);
+function statusPath(botName: string, kind?: WorldKind): string {
+    return join(REPO_ROOT, 'bots', botName, kind ? `status.${kind}.json` : 'status.json');
+}
+
+function readStatus(botName: string, kind?: WorldKind): BotStatus | null {
+    const p = statusPath(botName, kind);
     if (!existsSync(p)) return null;
     try {
         return JSON.parse(readFileSync(p, 'utf8')) as BotStatus;
@@ -344,8 +353,11 @@ export async function writeStatus(opts: {
     const { sdk, botName, error, durationMs, tally } = opts;
     const state = sdk.getState();
     const d = digest(state);
-    const previous = readStatus(botName);
     const server = process.env.SERVER ?? '';
+    const kind = worldKind(server);
+    // History/anomaly comparisons stay within one world: a local-world 20-second batch and
+    // a community 120-second batch are not comparable runs.
+    const previous = readStatus(botName, kind);
     const verdict: 'PASS' | 'FAIL' = error ? 'FAIL' : 'PASS';
     const script = (opts.scriptPath ?? process.argv[1] ?? '').split('/').pop() ?? null;
 
@@ -393,6 +405,7 @@ export async function writeStatus(opts: {
         levels,
         xp,
         pos: d?.pos ?? null,
+        inventory: (state?.inventory ?? []).map((i: InventoryItem) => [i.name, i.count] as [string, number]),
         hiscores,
         lastBatch: {
             script,
@@ -422,6 +435,9 @@ export async function writeStatus(opts: {
     const p = statusPath(botName);
     mkdirSync(dirname(p), { recursive: true });
     writeFileSync(p, JSON.stringify(status, null, 2) + '\n');
+    // Per-world copy: a local run must never become the preconditions a supervisor reads
+    // before a community session (or the reverse). status.json stays "the latest run".
+    writeFileSync(statusPath(botName, kind), JSON.stringify(status, null, 2) + '\n');
     // Per-run copy: a supervisor must attribute a verdict to the run that produced it.
     // Reading bots/<bot>/status.json alone shows the *latest* run, which is how a 4-bot
     // test reported PASS for a bot whose script never wrote anything.
@@ -433,6 +449,6 @@ export async function writeStatus(opts: {
     return status;
 }
 
-export function readStatusFor(botName: string): BotStatus | null {
-    return readStatus(botName);
+export function readStatusFor(botName: string, kind?: WorldKind): BotStatus | null {
+    return readStatus(botName, kind);
 }

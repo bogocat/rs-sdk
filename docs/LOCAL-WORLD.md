@@ -148,6 +148,28 @@ not the harness: trees get felled out from under each other ("Tree was felled by
 else"), rats chew a fresh account to 3/10 HP, and a death costs the axe permanently. That
 is the M2/M3 work (loop scheduling, food, gear), not capacity.
 
+## Autonomy: the supervisor
+
+```sh
+bun scripts/supervise.ts <bot> [--sessions N] [--dry-run] [--unblock <task|all>]
+```
+
+Reads `bots/<bot>/plan.json`, picks the highest-priority *runnable* task (repair before
+training), runs it as a normal `scripts/batch.sh` batch (so the logout, per-run status file
+and trace are inherited), verifies the effect, and appends to
+`bots/<bot>/progression.json`. Three consecutive failures block a task and write
+`bots/<bot>/NEEDS-OPERATOR.md`; `--unblock` clears it.
+
+Preconditions are read from `bots/<bot>/status.<local|community>.json` — per world, so a
+local session can never satisfy a community precondition. Unknown state is treated as
+"needs repair", so a fresh bot gets a repair probe rather than a training run that cannot
+work.
+
+`bots/_template/repair.ts` is the self-repair task (sell spare kit → buy the axe at Bob's →
+verify), and `bots/_template/survival.ts` is the shared eat/fight-back helper the training
+programs call each iteration. `bots/_template/scout.ts` reports what is actually at a
+candidate training tile (trees, NPCs, distances) so spots are chosen from data.
+
 ## Watching it work
 
 - **Human client (recommended):** `http://10.89.97.10:8888/vanilla` — create your own
