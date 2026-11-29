@@ -175,6 +175,9 @@ pricier than the keep-3 — it is not, and that is where the food chain earns it
 | firemaking alone, fletching, cooking | ? | M2 | — |
 | `throughput.ts` probe (walk loop) | 0 (no xp) | capacity baseline: 380 act/s at 8 bots | 8-bot run |
 | **mining** (copper/tin, SE Varrock; zero hostiles within 12) | **15.3–23.3** | 11 ore per 30 s, 28 ticks/ore, no damage taken across 5 traces; Mining 1→51 | traces `w06`, 30-45 s |
+| **chopping alone** (same spot, no burning) | **12.5** | 10 logs / 50 s; 625 client xp per log, ~50 ticks/log. Chopburn's 47–88 comes from *burning* those logs for Firemaking | `w06` stock phase |
+| **fletching alone** (logs pre-stocked) | **6.2** | 250 client xp per longbow, ~40 ticks/bow once batched — the action itself, not the dialog | `w06` fletch phase |
+| fletching + WC, same session | 14.0 | sum of the two halves, so the split above is additive and checkable | `w06` 100 s |
 | **fletching + woodcutting** (self-sourced, make-10) | **18.7–25.0** (2 skills) | 11 bows in 410 ticks; Fletching 1→27 in one session | traces `w06`, 3×40 s |
 | fletching, make-1 (the SDK's named-button path) | 3.5 | 231 ticks/bow — one dialog per item | `w06`, 46 s — the *before* number |
 | fletching only (its own share) | 5.3–6.8 | WC is diluted by the fletching dialog | same traces |

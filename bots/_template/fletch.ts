@@ -42,6 +42,26 @@ function productFor(sdk: any, logName: string): string | null {
 }
 
 const DROP_UNUSABLE_LOGS = process.env.DROP_UNUSABLE_LOGS !== '0';
+/**
+ * FLETCH_ONLY=1 fletches the pack and stops instead of sourcing more logs. That isolates the
+ * *skill* rate from the supply rate: self-sourced fletching spends most of its ticks chopping
+ * (one log per chop), so the two numbers answer different questions — and their ratio is exactly
+ * what a supply mule would buy.
+ */
+const FLETCH_ONLY = process.env.FLETCH_ONLY === '1';
+/**
+ * FLETCH_STOCK_MS: spend this long chopping *only*, then fletch what the pack holds. One session
+ * then measures both halves of the trade — supply rate and skill rate — which is the pair that
+ * decides whether a supply mule is worth a second login.
+ */
+const STOCK_MS = Number(process.env.FLETCH_STOCK_MS ?? 0);
+/**
+ * Client-unit xp for one normal log: base 250 (server, `trees.dbrow`) * xpRate 25 / 10 (the wire
+ * sends exp/10). Measured, not assumed: a 12-log session reported 7,500 WC xp, and 19 chopping
+ * logs in chopburn reported 13,125. Deriving log counts from xp needs THIS divisor - /250
+ * inflates the count 2.5x and makes the phases look inconsistent.
+ */
+const WC_XP_PER_LOG = 625;
 /** Unstrung bows are dead weight in the pack; drop them to keep the log flow going. */
 const DROP_BOWS_EVERY = Number(process.env.DROP_BOWS_EVERY ?? 5);
 const BOW_OR_SHAFT = /^(unstrung )?(short ?bow|long ?bow)$|arrow shaft/i;
@@ -72,11 +92,20 @@ await runScript(async ({ bot, sdk }) => {
         await bot.walkTo(SPOT.x, SPOT.z, 4, { timeout: 20_000 });
     }
 
+    if (STOCK_MS > 0) {
+        // A pack full of leftovers caps the stock at a handful of logs: clear products first.
+        await bot.dropItem(BOW_OR_SHAFT, 'all').catch(() => null);
+        await bot.dropItem(/^(copper ore|tin ore|iron ore|coal|clay)$/i, 'all').catch(() => null);
+    }
+
     const tick0 = sdk.getState()?.tick ?? 0;
     const wc0 = xp(sdk, 'Woodcutting');
     const fletch0 = xp(sdk, 'Fletching');
     let chops = 0;
     let bows = 0;
+    let stockPhase = STOCK_MS > 0;
+    let wcAtSwitch = 0;
+    let fletchAtSwitch = 0;
     let fails = 0;
     const start = Date.now();
 
@@ -85,6 +114,14 @@ await runScript(async ({ bot, sdk }) => {
         if (!st?.inGame) throw new Error('lost game session');
         if (st.player?.lifeId !== lifeId0) throw new Error('died while fletching');
         await stayAlive(bot, sdk, msg => console.log(`[fletch] ${msg}`));
+
+        // Phase switch: stock -> fletch. Record the xp at the boundary so each half is measured
+        // on its own rather than averaged into one opaque number.
+        if (stockPhase && Date.now() - start >= STOCK_MS) {
+            stockPhase = false;
+            wcAtSwitch = xp(sdk, 'Woodcutting') - wc0; // deltas, not absolute xp
+            fletchAtSwitch = xp(sdk, 'Fletching') - fletch0;
+        }
 
         // Prefer a log tier we can actually work at this Fletching level; drop the rest so the
         // pack keeps room (a full pack is the wedge that ended two chopburn sessions).
@@ -97,6 +134,7 @@ await runScript(async ({ bot, sdk }) => {
             continue;
         }
         const logs = usable ?? null;
+        if (!logs && FLETCH_ONLY) break;
         if (!logs) {
             // Make room before chopping: a full pack makes every tree a failure (the
             // chopburn wedge, measured twice). Only logs/bows are dropped, never tools.
@@ -128,6 +166,16 @@ await runScript(async ({ bot, sdk }) => {
             if (dropped?.slotsDropped) continue;
         }
 
+        if (stockPhase) {
+            // Only chopping during the stock phase.
+            const tree = sdk.findNearbyLoc(/^tree$/i, { reachable: true });
+            if (tree) {
+                const c = await bot.chopTree(tree);
+                if (c.success) chops++;
+            }
+            continue;
+        }
+        if (STOCK_MS > 0 && !logs) break; // fletch phase ends with the stock: no chopping mixed in
         const product = productFor(sdk, logs!.name)!;
         // Label the dialog will show for this product, so the group can be found by name.
         const label = product === 'arrow shaft' ? 'arrow shaft' : product === 'shortbow' ? 'short bow' : 'long bow';
@@ -172,6 +220,16 @@ await runScript(async ({ bot, sdk }) => {
         ticksPerBow: bows > 0 ? Number((ticks / bows).toFixed(1)) : null,
         fletchLevel: end?.skills?.find((s: any) => s.name === 'Fletching')?.baseLevel,
         wcLevel: end?.skills?.find((s: any) => s.name === 'Woodcutting')?.baseLevel,
+        mode: FLETCH_ONLY ? 'fletch-only' : STOCK_MS > 0 ? 'stock-then-fletch' : 'self-sourced',
+        stockPhase: STOCK_MS > 0 ? { stockMs: STOCK_MS, chops, wcXp: wcAtSwitch, logs: Math.round(wcAtSwitch / WC_XP_PER_LOG) } : null,
+        fletchPhase: STOCK_MS > 0
+            ? {
+                  wcXp: wcXp - wcAtSwitch,
+                  fletchXp: fletchXp - fletchAtSwitch,
+                  // Share of the session's ticks spent fletching, from the xp-free remainder.
+                  logsChopped: Math.round((wcXp - wcAtSwitch) / WC_XP_PER_LOG),
+              }
+            : null,
     };
     console.log('[fletch] ' + JSON.stringify(summary));
     if (wcXp + fletchXp <= 0) throw new Error(`no fletching or woodcutting xp in ${ticks} ticks`);

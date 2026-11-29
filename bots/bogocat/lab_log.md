@@ -773,3 +773,35 @@ again, this time caught by the run rather than by a doc.
 
 Fleet rate table now has rates for **four skills the hive had never trained**: thieving
 (30–39), fletching (18.7–25 across two skills), mining (15–23), and the quests' Cooking/Prayer.
+
+## 2026-11-29 — the supply/skill split, and the mule that doesn't pay (yet)
+
+**Method.** One session, two phases (`FLETCH_STOCK_MS`): chop only, then fletch only. That
+separates the *supply* rate from the *skill* rate in a single run, instead of averaging them into
+one opaque number.
+
+| phase | ticks | output | client xp | xp/tick |
+| --- | --- | --- | --- | --- |
+| stock (chop 50 s) | ~500 | 10 logs | 6,250 WC | **12.5** |
+| fletch (50 s) | ~500 | 16 bows | 4,000 Fletch | **6.2** |
+| whole session | 1,002 | — | 14,000 | 14.0 (additive check ✓) |
+
+Unit check that cost me a wrong derivation mid-run: **625 client xp per normal log** (250 server ×
+xpRate 25 ÷ 10 on the wire), 250 client xp per normal longbow (100 server × 25 ÷ 10). Dividing by
+250 instead of 625 inflated my log count 2.5x and made the phases look contradictory; the
+`WC_XP_PER_LOG` constant now carries the measurement and its arithmetic.
+
+**The finding: a supply mule does not pay for fletching.** Chopping is 12.5 xp/tick, fletching is
+6.2 — handing logs from a chopper to a fletcher converts 12.5 into 6.2. The mule only helps where
+the receiving skill *beats* the supplier's rate per tick, or where the input cannot be produced in
+the same session at all (runes, bars, moulds). Fletching is neither: it just needs a knife that
+spawns on the ground.
+
+Caveat worth keeping: raw xp/tick is not the board's currency — *levels* per tick is, and
+Fletching's levels are much cheaper than Woodcutting 62's. So fletching can still win the argmax
+at the same time as losing on xp/tick; that is exactly why the policy divides by marginal xp
+per level rather than comparing raw rates.
+
+**Also:** `chopburn`'s 47–88 xp/tick and "chopping alone" at 12.5 are the same chop — the
+difference is entirely the Firemaking burn of the log. Worth remembering before treating
+chopburn as a woodcutting benchmark.
