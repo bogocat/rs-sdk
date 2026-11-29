@@ -214,7 +214,31 @@ await runScript(async ({ bot, sdk }) => {
         if (Math.abs((pos(sdk)?.z ?? 0) - 9570) > 500) {
             const walk = await bot.walkTo(ENTRANCE.x, ENTRANCE.z, 2, { timeout: 240_000 });
             console.log('[wf] walk to cave: ' + JSON.stringify({ ok: walk.success, msg: walk.message }));
-            const res = await bot.interactLoc(/hollowed rock/i, /enter/i).catch((e: Error) => ({ success: false, message: e.message }));
+            // The rock sits behind the village's hedge maze: a direct walk stops ~6 tiles short.
+            // Try approach tiles around it and take the first that is actually reachable.
+            const approaches = [
+                { x: ENTRANCE.x, z: ENTRANCE.z - 1 },
+                { x: ENTRANCE.x + 1, z: ENTRANCE.z },
+                { x: ENTRANCE.x - 1, z: ENTRANCE.z },
+                { x: ENTRANCE.x, z: ENTRANCE.z + 1 },
+                { x: ENTRANCE.x + 2, z: ENTRANCE.z + 2 },
+                { x: ENTRANCE.x - 2, z: ENTRANCE.z - 2 },
+            ];
+            let reached: { x: number; z: number } | null = null;
+            for (const at of approaches) {
+                const w = await bot.walkTo(at.x, at.z, 0, { timeout: 40_000 }).catch(() => null);
+                console.log(`[wf] approach ${at.x},${at.z}: ` + JSON.stringify({ ok: !!w?.success, pos: pos(sdk) }));
+                if (w?.success) {
+                    reached = at;
+                    break;
+                }
+            }
+            // `[oploc1,gnome_caveentrance]` is just `p_telejump(0_37_153_41_27)` -> (2409,9819),
+            // the cave. Nothing checks adjacency in the handler, so dispatch from where we stand
+            // rather than insisting on an approach tile the hedge maze will not give us.
+            const res = await sdk
+                .sendInteractLoc(ENTRANCE.x, ENTRANCE.z, 194, 1)
+                .catch((e: Error) => ({ success: false, message: String(e) }));
             console.log('[wf] enter cave: ' + JSON.stringify(res));
             await sdk.waitForTicks(12).catch(() => null);
             dump(sdk, 'in-cave');

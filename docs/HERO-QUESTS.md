@@ -439,6 +439,15 @@ offset) = 3418. Two routing facts came out of trying to walk there:
   inside the village's gated area, i.e. the wiki's "navigate the maze" step is a real gate and not
   flavour text.
 
+**The cave entrance is a telejump, and adjacency is still required (measured 2026-11-30.2):**
+`[oploc1,gnome_caveentrance]` is literally `p_telejump(0_37_153_41_27)` =
+**(2409,9819)** — the cave floor where the `gnome_caveladder` stands. The handler checks nothing,
+but the **client does**: a raw dispatch from 6 tiles away comes back
+`unrouted - ap-range attempt` and the player does not move. So the rock must be reached on foot,
+and it is enclosed by the village's hedge maze: six approach tiles all failed to path from
+(2407,3411), with a **Gnome guard** standing at (2411,3416) — the maze gate. Next step is therefore
+the maze route itself, entered where that guard stands.
+
 **Book read (step 5b, measured 2026-11-30):** `opheld1` on `Book on baxtorian` dispatches and
 `waterfall.ts STAGE=readbook` clicks through the pages — the stage-3 varp is server-side and not
 readable from the client, so the *observable* check is indirect: the L1 bookcase then answers
