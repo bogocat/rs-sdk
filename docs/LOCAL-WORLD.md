@@ -35,6 +35,27 @@ Tickrate: default world is 400ms; the demo server runs 300ms. 100ms is 4x and co
 measurable on tower (32 cores, load ~7). `::speed 30` in game changes it live (min 20ms).
 The benchmark harness (runebench) uses 50ms.
 
+## Why it feels sped up (for human players)
+
+Two multipliers are deliberate, both set in `local-world.sh`'s engine env, and both are visible
+in the running process:
+
+| knob | local world | what 2004 RS did | effect |
+| --- | --- | --- | --- |
+| `NODE_TICKRATE` | **100 ms** | 600 ms | *everything* — walking, chopping, animations, respawns — runs **6x** faster in wall-clock time |
+| `NODE_XPRATE` | **25** | 1 | every xp grant is 25x, so a quest that gives 3,000 base xp hands you 75,000 |
+
+Together that is why levels fly: Cook's Assistant takes Cooking from 1 to ~28 in one quest, and a
+fresh account reached 291 total levels in ten ~40-second sessions.
+
+**Want the authentic feel?** `scripts/local-world.sh stop && scripts/local-world.sh start 600`
+(600 ms = 2004), or `::speed 600` live in-game. Two caveats before you do:
+
+- the ledger's "xp/tick" numbers are **per 100 ms tick** — they are not wall-clock comparable to
+  the community server (400 ms) or to vanilla (600 ms), and `supervise.ts` converts ticks to
+  seconds with that same 100 ms assumption for the playtime budget;
+- the benchmark harness (runebench) uses 50 ms, i.e. twice as fast as this default.
+
 ## Why it's worth it
 
 Measured 2026-11-27, same `woodcut.ts`, same box, 15-90s batches:
