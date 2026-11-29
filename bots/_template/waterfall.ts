@@ -195,6 +195,74 @@ await runScript(async ({ bot, sdk }) => {
         }
     }
 
+    if (STAGE === 'gnome') {
+        // Steps 6-8: the pebble comes from Golrie, who is in Sygil's cave (the gnome village
+        // cave), NOT behind the waterfall. Entrance: `gnome_caveentrance#194` "Hollowed rock" at
+        // (2408,3417) `Enter` — which is exactly where the basement coordinates predict
+        // (`gnome_caveladder` at (2409,9818) minus the 6400 basement offset).
+        const ENTRANCE = { x: 2408, z: 3417 };
+        // `walkTo` cannot path across floors: a bot upstairs in Hadley's house reports
+        // "destination unreachable ... may be underground or on a different plane". Climb down.
+        for (let i = 0; i < 3 && (pos(sdk)?.level ?? 0) > 0; i++) {
+            const stairs = sdk.findNearbyLoc(/stairs|staircase|ladder/i);
+            if (!stairs) break;
+            const opt = (stairs.optionsWithIndex ?? []).find((o: any) => /climb-down/i.test(o.text))?.opIndex ?? 1;
+            const down = await sdk.sendInteractLoc(stairs.x, stairs.z, (stairs as any).id, opt).catch(() => null);
+            console.log('[wf] climb down: ' + JSON.stringify({ loc: stairs.name, ok: (down as any)?.success }));
+            await sdk.waitForTicks(5).catch(() => null);
+        }
+        if (Math.abs((pos(sdk)?.z ?? 0) - 9570) > 500) {
+            const walk = await bot.walkTo(ENTRANCE.x, ENTRANCE.z, 2, { timeout: 240_000 });
+            console.log('[wf] walk to cave: ' + JSON.stringify({ ok: walk.success, msg: walk.message }));
+            const res = await bot.interactLoc(/hollowed rock/i, /enter/i).catch((e: Error) => ({ success: false, message: e.message }));
+            console.log('[wf] enter cave: ' + JSON.stringify(res));
+            await sdk.waitForTicks(12).catch(() => null);
+            dump(sdk, 'in-cave');
+        }
+
+        // Crates first (the large key), then the gate and Golrie.
+        let key = false;
+        for (let attempt = 0; attempt < 12 && !key; attempt++) {
+            const crate = sdk.findNearbyLoc(/^crate$/i, { reachable: true });
+            if (!crate) {
+                await bot.walkTo(2540, 9570, 8, { timeout: 40_000 }).catch(() => null);
+                continue;
+            }
+            const res = await sdk.sendInteractLoc(crate.x, crate.z, (crate as any).id, 1).catch((e: Error) => ({ success: false, message: String(e) }));
+            await sdk.waitForTicks(5).catch(() => null);
+            key = !!sdk.findInventoryItem(/key/i);
+            console.log(`[wf] crate ${crate.x},${crate.z}: ` + JSON.stringify({ res: res.success, key }));
+        }
+        dump(sdk, 'after-crates');
+
+        // Golrie's gate, then Golrie.
+        const gate = sdk.findNearbyLoc(/gate|door/i, { reachable: true });
+        if (gate) {
+            const opt = (gate.optionsWithIndex ?? []).find((o: any) => /open/i.test(o.text))?.opIndex ?? 1;
+            const opened = await sdk.sendInteractLoc(gate.x, gate.z, (gate as any).id, opt).catch((e: Error) => ({ success: false, message: String(e) }));
+            console.log('[wf] gate: ' + JSON.stringify(opened));
+            await sdk.waitForTicks(6).catch(() => null);
+        }
+        const golrie = sdk.findNearbyNpc(/golrie/i);
+        if (golrie) {
+            const t = await bot.talkTo(golrie).catch((e: Error) => ({ success: false, message: e.message }));
+            console.log('[wf] golrie: ' + JSON.stringify(t));
+            for (let page = 0; page < 20; page++) {
+                const dlg = sdk.getDialog();
+                if (!dlg?.isOpen) break;
+                console.log('[wf] gdlg ' + JSON.stringify(dlg.options.map((o: any) => `${o.index}:${o.text.trim()}`)));
+                const pick = dlg.options.find((o: any) => /look|have a look|yes/i.test(o.text)) ?? dlg.options.find((o: any) => /continue|click here/i.test(o.text)) ?? dlg.options[0];
+                if (pick) await sdk.sendClickDialog(pick.index).catch(() => null);
+                await sdk.waitForTicks(4).catch(() => null);
+            }
+            await bot.closeInterface().catch(() => null);
+        } else {
+            console.log('[wf] golrie not in view');
+        }
+        dump(sdk, 'after-golrie');
+        console.log('[wf] pebble: ' + JSON.stringify({ has: !!sdk.findInventoryItem(/pebble/i) }));
+    }
+
     if (STAGE === 'escape') {
         // The way off the island without a rope: the crossing rock's op1 "Swim to" drowns the
         // player, who is then washed ashore at `^waterfall_fail_coord` = (2527,3413) — the
