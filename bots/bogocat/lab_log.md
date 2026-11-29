@@ -847,3 +847,44 @@ tasks. Two things it proves and one it exposes:
 - **HP, not policy, ended four of ten sessions.** w06 has no food and thieving/starvation chip it
   to the floor. That is the food chain coming due exactly where the death-cost model says it
   matters — and it is the next thing to fix, not the rates.
+
+## 2026-11-29 (end of the M2 push) — firemaking alone at 41.4 xp/tick, and the quest answer
+
+**Burning alone is the fastest single-skill rate measured so far: 41.4 xp/tick.** 12 logs burned
+in 290 ticks (24 ticks/burn), 12,000 client xp — 1,000 per log, which matches the server table
+(`firemaking.obj`: logs 400 server × xpRate 25 ÷ 10). It also explains chopburn's numbers
+exactly: the same log is worth 625 (chop) + 1,000 (burn), and the burn costs a fraction of the
+chop's ticks.
+
+One bug the run exposed (fixed): after a successful burn the bot was standing **on** its own
+fire, so every follow-up click was "You can't light a fire here." It now steps two tiles away
+between fires.
+
+**Rate table after M2 (client xp/tick, local world):**
+
+| activity | rate |
+| --- | --- |
+| burning logs (stocked) | **41.4** |
+| thieving (men/women) | 26–39 |
+| chopburn (two skills) | 45.9–67.2 |
+| fletching + WC (same session) | 18.7–35.4 |
+| mining (copper/tin) | 12–23 |
+| chopping alone | 12.5 |
+| combat | 6–14 |
+| fletching alone | 6.2 |
+| cooking (food.ts, fishing + cook) | ~5 (1 trace, and food.ts is now failing on fishing) |
+
+**Quests dominate all of it.** Server scripts, not wiki: Waterfall Quest awards
+`stat_advance(attack, 137500)` **and** `stat_advance(strength, 137500)` — at xpRate 25 that is
+343,750 client xp per skill, i.e. 1 → ~73 in both from one quest. Fight Arena:
+`attack 121750` + `thieving 21750`. Measured quest sessions run at ~0.04-0.05 **levels** per tick
+(Cook's +29 levels / 596 ticks, Ghost +46 / 1,053) against ~0.0004 for chopburn at Woodcutting 68
+— a hundredfold difference, and it needs no food, no tools and no travel budget.
+
+Which reframes the whole plan: the fleet has been grinding for levels that a quest ladder hands
+out in single sessions. The quest-as-task machinery (#2) is already in place; what is missing is
+one program per quest (the recipe in HERO-QUESTS is ~1 hour each) and the item/level gates.
+
+**Cooking is the one M2 line still open**, and it is blocked by `food.ts`'s fishing: 14 attempts
+in a row "Server discarded the interaction with Fishing spot - mid-action, stunned, or a modal is
+open". Filed separately rather than papered over.
