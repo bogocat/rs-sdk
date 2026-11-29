@@ -40,6 +40,8 @@ export type StatusFile = {
     xp: Record<string, number>;
     inventory: [string, number][];
     equipment?: [string, number][];
+    /** Last published world position, [x, z]. Used to price travel between tasks. */
+    pos?: [number, number] | null;
     /** Quest journal. Absent (not empty) when the client could not publish it. */
     quests?: Array<{ name: string; status: 'not_started' | 'in_progress' | 'complete' }>;
     questPoints?: number;
