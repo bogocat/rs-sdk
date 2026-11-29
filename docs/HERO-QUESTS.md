@@ -427,6 +427,12 @@ gives. So there is an entrance we have not found yet — candidates are the `bax
 through the tomb itself (the tomb teleport target decodes to ~(2554,9844), and Golrie sits at
 (2515,9575) — the same basement, ~270 tiles away).
 
+**Rune provisioning for step 13** (measured 2026-11-30): `w06` had **Air 25 / Water 6 / Earth 4
+already in the bank** — banking is the cheap answer, not a shop trip. `Betty` (3012,3259, Port
+Sarim) and `Aubury` (3253,3402, Varrock) both trade runes if a bot genuinely has none; a first
+attempt where `walkTo` silently failed reported "Betty not found near Port Sarim", so the walk
+result must be checked before concluding the NPC is missing.
+
 **Operational hazard found:** a bot that boards the raft **without** a rope is stranded on the
 island (the island is a peninsula bounded by unroutable river); `w06` is sitting there now. The
 program must own a rope *before* boarding, which is what `ensureRope()` in
