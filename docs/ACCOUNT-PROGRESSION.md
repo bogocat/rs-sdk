@@ -190,6 +190,7 @@ pricier than the keep-3 — it is not, and that is where the food chain earns it
 | firemaking alone, fletching, cooking | ? | M2 | — |
 | `throughput.ts` probe (walk loop) | 0 (no xp) | capacity baseline: 380 act/s at 8 bots | 8-bot run |
 | **mining** (copper/tin, SE Varrock; zero hostiles within 12) | **15.3–23.3** | 11 ore per 30 s, 28 ticks/ore, no damage taken across 5 traces; Mining 1→51 | traces `w06`, 30-45 s |
+| **cooking** (net shrimp -> campfire, food chain) | **3.1–3.8** (cook share); 4.0–7.5 whole chain | 20 shrimp cooked in 484 ticks; the chain also pays Fishing, Woodcutting (the fire's log) and Firemaking, and it leaves food in the pack | traces `w06`, 4× |
 | **burning alone** (logs pre-stocked) | **41.4** | 12 logs in 290 ticks, 24 ticks/burn, 1,000 client xp per log — the burn is nearly free next to the chop | `w06`, 3 traces |
 | **chopping alone** (same spot, no burning) | **12.5** | 10 logs / 50 s; 625 client xp per log, ~50 ticks/log. Chopburn's 47–88 comes from *burning* those logs for Firemaking | `w06` stock phase |
 | **fletching alone** (logs pre-stocked) | **6.2** | 250 client xp per longbow, ~40 ticks/bow once batched — the action itself, not the dialog | `w06` fletch phase |

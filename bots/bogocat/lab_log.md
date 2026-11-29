@@ -919,3 +919,24 @@ The rest of the quest (raft → Hudon → book → tomb → pillars → amulet �
 #15 with the stage map, the failure modes, and the acceptance criteria — two to three supervised
 sessions, not one. Better a shipped primitive plus a written map than a quest script that dies at
 the tombstone because the bot was holding a tinderbox.
+
+## 2026-11-30 (overnight) — the food chain works again, and cooking is measured
+
+Two bugs, one of them mine from two days ago:
+
+1. **The net spot was missing from the candidate list.** `food.ts` tried `3072,3200;3080,3190;
+   3072,3210;3239,3242` — all lure/bait spots (`_freshfish`), which silently refuse a net. The
+   documented net spot (3085,3230) was not on the list, so every attempt answered "Server
+   discarded the interaction with Fishing spot" and I had filed that as a *ordering* bug. It was
+   a *spot* bug; the log even showed "You catch some shrimps" on the pass that worked.
+2. **Retries hammered an in-flight action.** A fishing action lasts several ticks; firing another
+   interact into it gets discarded, which reads exactly like a broken spot. The retry now waits
+   10 ticks and prints the spot's options.
+
+**Measured, 4 traces on `w06`:** cook share 3.1–3.8 xp/tick, whole chain 4.0–7.5 across four
+skills (Fishing, Cooking, Woodcutting for the fire's log, Firemaking) — and it produces **food**,
+which is the point: the 10-session unattended run ended 4/10 sessions on HP for want of it.
+
+Also a concrete use of the new banking primitive: `bank.ts` with `WITHDRAW="Small fishing net:1,
+Bronze axe:1,Tinderbox:1"` restocked w06 after the earlier banking test emptied it — the kit comes
+back exactly, verified by inventory.

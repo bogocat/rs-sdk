@@ -24,7 +24,10 @@ const RAWS_PER_PASS = Number(process.env.RAWS_PER_PASS ?? 6);
 // 0_48_50 ~ (3072,3200). Candidates are tried in order and the game's own message says
 // whether the spot is wrong ("nothing suitable for catching with a net here") or the
 // equipment/level is ("You need at least 20 Fishing to lure these fish").
-const SPOT_CANDIDATES = (process.env.FISH_SPOTS ?? '3072,3200;3080,3190;3072,3210;3239,3242')
+// (3085,3230) is the *net* spot the HANDOFF records (Lumbridge's river spot is `_freshfish`,
+// lure/bait, which silently refuses a net). It was missing from this list, so the chain fished
+// at lure spots and reported "Server discarded the interaction" for every attempt.
+const SPOT_CANDIDATES = (process.env.FISH_SPOTS ?? '3085,3230;3072,3200;3080,3190;3072,3210;3239,3242')
     .split(';')
     .map(pair => {
         const [x, z] = pair.split(',').map(Number);
@@ -118,8 +121,10 @@ await runScript(async ({ bot, sdk }) => {
         const opIndex = (spot.optionsWithIndex ?? []).find((o: any) => /^fish$/i.test(o.text))?.opIndex ?? 1;
         const res = await bot.interactNpc(spot, opIndex).catch((e: Error) => ({ success: false, message: e.message }));
         if (!res.success) {
-            console.log(`[food] fish attempt failed: ${res.message}`);
-            await sdk.waitForTicks(3).catch(() => {});
+            // A fishing action lasts several ticks: firing another interact into it is discarded
+            // by the server, which then looks exactly like a broken spot. Back off properly.
+            console.log(`[food] fish attempt failed: ${res.message} (spot: ${spot.name}@${spot.x},${spot.z} options=${(spot.optionsWithIndex ?? []).map((o: any) => o.text).join('/')})`);
+            await sdk.waitForTicks(10).catch(() => {});
             continue;
         }
         // A catch arrives a few ticks later; wait for the inventory, not for a message.
