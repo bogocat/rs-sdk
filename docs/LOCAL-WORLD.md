@@ -190,6 +190,12 @@ candidate training tile (trees, NPCs, distances) so spots are chosen from data.
   `SECURE_ORIGIN=false` so nothing pins the LAN hostname.
   **`/bot` is blocked (403) at the proxy on purpose:** it is a *controller* that takes over the
   account and kills a running `runScript`.
+- **Making an account: use "Existing User", not "New User".** The **New User** screen is vanilla
+  dead-end text ("…go back to the main RuneScape webpage") — there is no registration form in
+  this client. The login server **auto-registers** any unknown username on first login
+  (`LoginServer.ts:458`, "register the user automatically"), so type the name and password you
+  want on the Existing User screen and hit Log In. Verified 2026-11-30 with `rsntest01`: first
+  login created `server/engine/data/players/main/rsntest01.sav`. No email, no password rules.
 - **Human client on the LAN:** `http://10.89.97.10:8888/vanilla` — create your own
   account (registration is on), walk to where the bot is, and watch it chop in-world.
   Chat works: the bot won't read it (`SHOW_CHAT=false`), but you can see and talk.
