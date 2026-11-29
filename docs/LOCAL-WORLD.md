@@ -182,7 +182,15 @@ candidate training tile (trees, NPCs, distances) so spots are chosen from data.
 
 ## Watching it work
 
-- **Human client (recommended):** `http://10.89.97.10:8888/vanilla` — create your own
+- **Human client from anywhere:** **https://rs.bogocat.com/vanilla** (VPS Caddy site block →
+  `10.89.97.10:8888`; DNS rides the `*.bogocat.com` wildcard to the VPS and Caddy reaches the
+  LAN over WireGuard). Verified 2026-11-30: `/` and `/vanilla` return 200, Let's Encrypt cert
+  issued, and `wss://rs.bogocat.com/gateway` **opens** — the browser client derives `wss` from the
+  page protocol (`GatewayConnection.ts:71`), and the client bundle is built with
+  `SECURE_ORIGIN=false` so nothing pins the LAN hostname.
+  **`/bot` is blocked (403) at the proxy on purpose:** it is a *controller* that takes over the
+  account and kills a running `runScript`.
+- **Human client on the LAN:** `http://10.89.97.10:8888/vanilla` — create your own
   account (registration is on), walk to where the bot is, and watch it chop in-world.
   Chat works: the bot won't read it (`SHOW_CHAT=false`), but you can see and talk.
 - **Bot client:** `http://10.89.97.10:8888/bot?bot=<name>` renders the bot's own account.
