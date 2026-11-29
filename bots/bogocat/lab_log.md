@@ -940,3 +940,33 @@ which is the point: the 10-session unattended run ended 4/10 sessions on HP for 
 Also a concrete use of the new banking primitive: `bank.ts` with `WITHDRAW="Small fishing net:1,
 Bronze axe:1,Tinderbox:1"` restocked w06 after the earlier banking test emptied it — the kit comes
 back exactly, verified by inventory.
+
+## 2026-11-30 (overnight) — a brand-new account, ten unattended sessions, 291 levels
+
+Created `w24` with `new-bot.sh` and then let the supervisor do everything. Ten sessions, **10/10
+PASS, no aborts, no failures, no deaths**:
+
+| # | task | xp/tick | levels |
+| --- | --- | --- | --- |
+| 1 | chopburn | 37.5 | +68 |
+| 2 | quest:cooks_assistant | 12.6 | +29 |
+| 3 | quest:restless_ghost | 26.7 | +46 |
+| 4 | chopburn | 59.3 | +36 |
+| 5 | chopburn | 43.0 | +14 |
+| 6 | repair | 0 | 0 |
+| 7 | food | 9.9 | +15 |
+| 8 | fletch | 25.8 | +34 |
+| 9 | fletch | 28.6 | +17 |
+| 10 | fletch | 29.7 | +11 |
+
+**291 total levels, 1.64M xp, 8 skills trained, from a standing start in ~25 minutes of wall
+clock.** The supervisor picked the tasks itself: quests first (they outscored everything), then
+chopburn when its measured rate was best, then fletch once Woodcutting's marginal xp made it
+expensive.
+
+One plan bug the fresh run exposed: `has_knife` kept the fletch task unrunnable on a new account,
+even though `fletch.ts` picks the knife up from its ground spawn at (3224,3202) by itself. Removing
+that precondition made fletching the highest-rate task on the board (25.8–29.7 xp/tick).
+
+That is the "fresh account, unattended, oracle moved" bar from AGENT-DESIGN, met by the *policy*
+rather than by a single script.

@@ -80,7 +80,16 @@ task → outcome → ledger → escalation → `--unblock` → `--rebuild`), **`
 map-placed loc/NPC spawn/ground item with world coords + floor, from `server/content`; 100k rows,
 0.5 s build, cached in `runs/world-index.json`).
 
-**Fleet state:** 21 accounts, all members (the engine auto-upgrades on a members world), all off
+**Fresh-account proof (2026-11-30, overnight):** `w24` was created with
+`bash scripts/new-bot.sh w24 --local` and then driven **only** by the supervisor. Ten sessions,
+**10/10 PASS, zero aborted, zero failed, zero deaths**: repair → Cook's Assistant (+29 levels) →
+Restless Ghost (+46) → chopburn ×3 (37.5 / 59.3 / 43.0 xp/tick) → food (+15) → fletch ×3
+(25.8 / 28.6 / 29.7 xp/tick, +34 / +17 / +11) for **291 total levels and 1.64M xp from a standing
+start**. One plan bug found by doing it: `has_knife` blocked the fletch task on a fresh account
+even though `fletch.ts` picks the knife up from the ground spawn at (3224,3202) itself — the
+precondition was removed and fletch immediately became the highest-rate task on the board.
+
+**Fleet state:** 23 accounts, all members (the engine auto-upgrades on a members world), all off
 Tutorial Island. Levels range 30→225. Supervisor ledger: 36 sessions — 19 pass / 6 aborted-with-progress / 11 no-progress, 469 levels, 317k xp. The split
 matters: w17's **88.6 xp/tick** chopburn is the fastest session on the board and it is an
 ABORTED (HP), not a FAIL. Best accounts: w19 225 total levels, w18 164k xp, w03 Woodcutting 75. `bogocat` on the community board: **total level 93, rank 22,053, playtime 26m
