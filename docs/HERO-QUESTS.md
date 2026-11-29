@@ -378,6 +378,33 @@ below), (3) the waterfall ledge + Golrie/pebble, (4) book, (5) tomb with an empt
 | Waterfall ledge doors (2510-2512,3464) | **not yet tried** — the next thing: `Open`, then walk north onto the ledge behind the waterfall |
 | Barrel (2512,3463) L1 "Get in" | not yet tried (the script's `barrel_waterfall_quest` handler sends the player to the fail coord) |
 
+### The full chain, from the scripts (2026-11-30)
+
+Each link below is a line in `quest_waterfall.rs2` / `golrie.rs2`, not a wiki claim:
+
+| step | loc / NPC | what it does |
+| --- | --- | --- |
+| 1 | Almera (2522,3498) | stage 1, `p_choice2` option 2 |
+| 2 | log raft (2509,3493) | teleport to (2512,3481) + forced Hudon dialogue → stage 2 |
+| 3 | bookcase (2520,3426) **L1** | `Search` → Book on Baxtorian; reading it (`opheld1`) → stage 3 |
+| 4 | **Golrie** (2515,9575) | talking yields **Glarial's pebble**, and takes the large key if you have it (`golrie.rs2:10-20`) |
+| 5 | crate (2548,9565) → gate (2515,9575) | crate `Search` gives the large key; the gate is locked from outside until you have the pebble |
+| 6 | tombstone (2558,3444) | **use the pebble** with an EMPTY pack → teleport into Glarial's tomb |
+| 7 | coffin `glarials_tomb` | `Search` → **urn full of ashes** |
+| 8 | chest `glarials_chest_closed` → `open` | `Open` then `Search` → **Glarial's amulet** |
+| 9 | ledge door (2510-2512,3464) | `Open` **with the amulet** (worn or carried) → teleport to the puzzle room; without it you are flushed back over the waterfall |
+| 10 | six pillars (2562,9910-9914) | *use* air/earth/water runes on each; 18 bits in `%pillar_waterfall_quest` |
+| 11 | statue of Baxtorian (2566,9916) | use the amulet on it → stage 8 |
+| 12 | chalice `baxtorian_chalice` | use the **urn full** on it → stage 10, quest complete, `stat_advance(attack, 137500)` + `(strength, 137500)` |
+
+**The one gate still unmeasured: how a first-time player reaches Golrie.** The rock crossing lands
+on the rock (2513,3468); the dead tree is the fail path; rockslide and overhanging rock are inert;
+the ledge door needs the amulet, which comes *from the tomb*, which needs the pebble, which Golrie
+gives. So there is an entrance we have not found yet — candidates are the `baxtorian_door`
+(`oploc1` teleports to 0_39_54_15_7 = (2511,3471)), the barrel at (2512,3463) L1, or a route
+through the tomb itself (the tomb teleport target decodes to ~(2554,9844), and Golrie sits at
+(2515,9575) — the same basement, ~270 tiles away).
+
 **Operational hazard found:** a bot that boards the raft **without** a rope is stranded on the
 island (the island is a peninsula bounded by unroutable river); `w06` is sitting there now. The
 program must own a rope *before* boarding, which is what `ensureRope()` in
