@@ -888,3 +888,34 @@ one program per quest (the recipe in HERO-QUESTS is ~1 hour each) and the item/l
 **Cooking is the one M2 line still open**, and it is blocked by `food.ts`'s fishing: 14 attempts
 in a row "Server discarded the interaction with Fishing spot - mid-action, stunned, or a modal is
 open". Filed separately rather than papered over.
+
+## 2026-11-29 (Waterfall) — read the scripts first; the blocker was banking
+
+**Waterfall Quest is worth ~100x the best training rate**: `stat_advance(attack, 137500)` +
+`stat_advance(strength, 137500)` = 343,750 client xp *each* at xpRate 25, so Attack and Strength
+1 → ~73 from one quest. So I started it by reading `quest_waterfall/**` rather than by walking
+north.
+
+**What the scripts say** (written up as a stage map in `docs/HERO-QUESTS.md`):
+
+- Almera starts it with `p_choice2(... "How can I help?", 2)` — option 2.
+- **Hudon cannot hear you outside zone 0_39_54 (14,20)-(18,25)** — the island, i.e. the raft and
+  rope sequence must actually work before stage 2 exists.
+- `waterfall_can_enter_glarials_tomb()` refuses entry if the player carries **any** weapon,
+  armour, cape, shield, knife, needle, thread, rune, arrow, bow, log, leather or clue — in the
+  pack **or worn**. Every bot in this fleet carries an axe, a knife, a pickaxe and runes.
+- Six pillars at `0_40_154`, each taking air/earth/water, 18 bits in `%pillar_waterfall_quest`:
+  729 states to search, with the door as the observable.
+- The whirlpool can silently teleport you to `^waterfall_fail_coord`, so stage checks must be
+  positional.
+
+So the quest was gated on a **banking primitive we did not have**, and that is what I built
+instead of half a quest: `bots/_template/bank.ts` — walk to the nearest bank (Draynor, 3091,3243),
+deposit everything not on `KEEP`, then withdraw a `WITHDRAW` whitelist, verifying by inventory
+content (deposits by absence, withdrawals by presence). First live run: **425 items deposited, 17
+stacks → empty pack**, which is exactly the tomb's precondition.
+
+The rest of the quest (raft → Hudon → book → tomb → pillars → amulet → urn → chalice) is filed as
+#15 with the stage map, the failure modes, and the acceptance criteria — two to three supervised
+sessions, not one. Better a shipped primitive plus a written map than a quest script that dies at
+the tombstone because the bot was holding a tinderbox.
