@@ -195,6 +195,32 @@ await runScript(async ({ bot, sdk }) => {
         }
     }
 
+    if (STAGE === 'swing') {
+        // wiki/quests/waterfall-quest.md step 3: "Use a rope on the rock in the river to cross
+        // safely. Then use the rope on the dead tree to swing across." The dead tree's op1
+        // ("Climb") is the *fail* path; the rope is what works ([oplocu,overhanging_tree1]).
+        await bot.walkTo(2513, 3468, 2, { timeout: 90_000 }).catch(() => null);
+        const tree = sdk.findNearbyLoc(/dead tree/i);
+        console.log('[wf] dead tree: ' + JSON.stringify(tree ? { x: tree.x, z: tree.z } : null));
+        if (tree && hasRope()) {
+            const rope = sdk.findInventoryItem(/^rope$/i)!;
+            const use = await sdk.sendUseItemOnLoc(rope.slot, tree.x, tree.z, (tree as any).id ?? 2020);
+            console.log('[wf] rope-on-tree: ' + JSON.stringify(use));
+            await sdk.waitForTicks(15).catch(() => null);
+            dump(sdk, 'after-swing');
+        }
+    }
+
+    if (STAGE === 'barrel') {
+        // Step 4: the barrel washes you downstream to Hadley's house — a *useful* teleport, not
+        // the trap it looks like from the script's `p_teleport(^waterfall_fail_coord)`.
+        await bot.walkTo(2512, 3463, 2, { timeout: 90_000 }).catch(() => null);
+        const res = await bot.interactLoc(/barrel/i, /get in/i).catch((e: Error) => ({ success: false, message: e.message }));
+        console.log('[wf] barrel: ' + JSON.stringify(res));
+        await sdk.waitForTicks(20).catch(() => null);
+        dump(sdk, 'after-barrel');
+    }
+
     if (STAGE === 'dungeon') {
         // From the rock (2513,3468) the way in is one of the rockslides / overhanging rock.
         // Try each and report where we end up: the dungeon is at z~9570.
@@ -222,7 +248,19 @@ await runScript(async ({ bot, sdk }) => {
     }
 
     if (STAGE === 'book') {
-        await bot.walkTo(BOOKCASE.x, BOOKCASE.z, 2, { timeout: 150_000 });
+        await bot.walkTo(BOOKCASE.x, BOOKCASE.z, 3, { timeout: 150_000 });
+        dump(sdk, 'at-bookcase-ground');
+        // The quest bookcase is on floor 1 (`#1989` at 2520,3426 L1): climb first.
+        if (pos(sdk)?.level === 0) {
+            const stairs = sdk.findNearbyLoc(/stairs|staircase/i);
+            if (stairs) {
+                const opt = (stairs.optionsWithIndex ?? []).find((o: any) => /climb-up/i.test(o.text))?.opIndex ?? 1;
+                const up = await sdk.sendInteractLoc(stairs.x, stairs.z, (stairs as any).id, opt).catch((e: Error) => ({ success: false, message: e.message }));
+                console.log('[wf] climb stairs: ' + JSON.stringify(up));
+                await sdk.waitForTicks(6).catch(() => null);
+            }
+            await bot.walkTo(BOOKCASE.x, BOOKCASE.z, 2, { timeout: 30_000 }).catch(() => null);
+        }
         dump(sdk, 'at-bookcase');
         const bookcase = placed('loc', /^bookcase$/i, BOOKCASE, { level: 1 });
         console.log('[wf] bookcase row: ' + JSON.stringify(bookcase));
