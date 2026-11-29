@@ -438,7 +438,14 @@ Sarim) and `Aubury` (3253,3402, Varrock) both trade runes if a bot genuinely has
 attempt where `walkTo` silently failed reported "Betty not found near Port Sarim", so the walk
 result must be checked before concluding the NPC is missing.
 
-**Operational hazard found:** a bot that boards the raft **without** a rope is stranded on the
-island (the island is a peninsula bounded by unroutable river); `w06` is sitting there now. The
-program must own a rope *before* boarding, which is what `ensureRope()` in
-`bots/_template/waterfall.ts` now does.
+**Not stranded — swimming out is always available.** An earlier note in this doc called a bot that
+boards the raft without a rope "stranded". That was wrong on two counts:
+
+- logging out does not help (position persists, `PlayerLoading.ts:75`), but
+- the crossing rock's op1 **"Swim to"** drowns the player and washes them ashore at
+  `^waterfall_fail_coord` = **(2527,3413)** — the mainland — for 8 HP. Measured on `w06`:
+  `{"from":{"x":2512,"z":3476},"to":{"x":2527,"z":3413}}`.
+
+So the island is a *soft* trap: any session can leave it in one click, at the price of 8 HP. The
+program still buys a rope first (`ensureRope()`) because that is the quest path, and
+`STAGE=escape` exists as the recovery action.
