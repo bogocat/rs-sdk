@@ -397,7 +397,29 @@ Each link below is a line in `quest_waterfall.rs2` / `golrie.rs2`, not a wiki cl
 | 11 | statue of Baxtorian (2566,9916) | use the amulet on it → stage 8 |
 | 12 | chalice `baxtorian_chalice` | use the **urn full** on it → stage 10, quest complete, `stat_advance(attack, 137500)` + `(strength, 137500)` |
 
-**The one gate still unmeasured: how a first-time player reaches Golrie.** The rock crossing lands
+### The route, from the local wiki (`wiki/quests/waterfall-quest.md`)
+
+I spent a session probing locs for the dungeon entrance while the answer sat in the repo's own
+wiki. Read it first next time:
+
+1. Almera → 2. raft, talk Hudon → 3. **rope on the rock** to cross, *then* **rope on the dead
+tree** to swing across (its op1 "Climb" is the fail path) → 4. **the barrel** washes you
+downstream to Hadley's house (the "fail" teleport is the intended route) → 5. **bookcase upstairs
+in Hadley's house** (2520,3426 L1) → Book on Baxtorian, read it → 6. **Tree Gnome Village maze →
+dungeon cave entrance** → 7. search **crates** for the key, rescue the imprisoned gnome →
+8. the gnome gives **Glarial's pebble** → 9. **tombstone** (no weapons/armour/runes) → **amulet +
+urn** → 10. back to the waterfall, **equip the amulet**, raft again, rope on the rock, **enter the
+waterfall door** → 11. crate inside → key → 12. past the **Fire Giants** → 13. 6 air + 6 water +
+6 earth runes on the 6 pillars → 14. amulet on the statue → 15. urn on the **Chalice of Eternity**
+= complete.
+
+Measured against that route so far: Almera ✓, raft + forced Hudon dialogue ✓, rope-on-rock ✓
+(lands on the rock at 2513,3468), stairs to L1 ✓, bookcase search ✓ (**the book arrives a tick
+after the message** — the inventory dump right after showed nothing, the next login showed
+`Book on baxtorian` in the pack). My earlier "Golrie is reachable only via the tomb" reading was
+wrong: he is in the **Tree Gnome Village** cave.
+
+**The one gate still unmeasured (superseded by the route above): how a first-time player reaches Golrie.** The rock crossing lands
 on the rock (2513,3468); the dead tree is the fail path; rockslide and overhanging rock are inert;
 the ledge door needs the amulet, which comes *from the tomb*, which needs the pebble, which Golrie
 gives. So there is an entrance we have not found yet — candidates are the `baxtorian_door`
