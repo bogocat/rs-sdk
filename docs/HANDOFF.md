@@ -41,6 +41,7 @@ trees (~3220,3230) or the quiet spot (3095,3260).
 | doc | what it settles |
 | --- | --- |
 | **`docs/LOCAL-WORLD.md`** | the local world: how to run it, tickrate, watching, per-env profiles, fleet tooling, the game version |
+| **`docs/SERVER-CONFIG.md`** | every server knob (`NODE_*` / `world.json`), the in-game `::` commands, and **which changes need a restart** |
 | **`docs/ACCOUNT-PROGRESSION.md`** | the plan. Board metric maths, breadth-vs-depth (7x), supervisor/plan.json/ledger design, failure taxonomy, cost model, jitter, milestones |
 | **`docs/HERO-QUESTS.md`** | quest ladder as data (`scripts/quests.ts`), members answer, field notes, the quest-dialog bug, next steps |
 | **`docs/METHODS-RESEARCH.md`** | what the ecosystem does better (runebench trajectories, tiered burning, stockpile→burst, damage-first combat), per-skill rate table, model economics |
