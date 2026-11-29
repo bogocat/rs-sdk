@@ -360,6 +360,25 @@ wiki.
 (`p_teleport(^waterfall_fail_coord)` = 0_39_53_31_21), so step verification must be
 "where am I now", not "did the click succeed".
 
-**Ordering of work left**: (1) banking ✓, (2) raft/rope to the island + Hudon, (3) book, (4) tomb
-with an empty pack + pillars, (5) amulet/statue/urn/chalice. Two to three supervised sessions,
-not one.
+**Ordering of work left**: (1) banking ✓, (2) raft/rope to the island + Hudon ✓ (measured
+below), (3) the waterfall ledge + Golrie/pebble, (4) book, (5) tomb with an empty pack + pillars,
+(6) amulet/statue/urn/chalice.
+
+### What is measured so far (2026-11-30, `w24`/`w06`)
+
+| step | result |
+| --- | --- |
+| Almera (2522,3498) | ✅ journal `not_started` → `in_progress`. The choosing page is `p_choice2`: **option 2 "How can I help?"** |
+| Board the raft (2509,3493) | ✅ teleports to **(2512,3481)** — inside Hudon's zone — and at stage 1 **force-runs the Hudon dialogue** (`[oploc1,lograft_waterfall_quest]`). No need to talk to him separately |
+| Hudon talk from the zone | ✗ `sendInteractNpc` returns `unrouted` — he stands at (2511,3484), **3 tiles outside** the zone's south edge (3481). The forced dialogue on the raft is the intended path |
+| Rope | **buy it** — the map-placed "Rope" objects the index lists are scenery with no ops (pickup fails at all four spawns). Khazard General Store (2641,3171) stocks 30 at 25 gp; `lathas_shopkeeper` (2514,3385) is nearer |
+| Throwing the rope | ✅ stand **exactly 8 tiles south of the rock** (2512,3476) and dispatch `sendUseItemOnLoc(itemSlot, 2512, 3468, 1996)`: `bot.useItemOnLoc` correctly refuses (`cant_reach` — the river is unroutable), while the raw dispatch lands the player on the rock at **(2513,3468)** = `forcemove(movecoord($rock_coord, 1, 0, 0))` |
+| Dead tree (2512,3465) "Climb" | ✗ **fail path** — tumbles the player over the waterfall to `0_39_53_31_21` = **(2527,3413)** |
+| Rockslide / Overhanging rock | ✗ inert: dispatch `unrouted`, no op registered, no movement |
+| Waterfall ledge doors (2510-2512,3464) | **not yet tried** — the next thing: `Open`, then walk north onto the ledge behind the waterfall |
+| Barrel (2512,3463) L1 "Get in" | not yet tried (the script's `barrel_waterfall_quest` handler sends the player to the fail coord) |
+
+**Operational hazard found:** a bot that boards the raft **without** a rope is stranded on the
+island (the island is a peninsula bounded by unroutable river); `w06` is sitting there now. The
+program must own a rope *before* boarding, which is what `ensureRope()` in
+`bots/_template/waterfall.ts` now does.
