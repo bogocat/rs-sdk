@@ -448,6 +448,13 @@ and it is enclosed by the village's hedge maze: six approach tiles all failed to
 (2407,3411), with a **Gnome guard** standing at (2411,3416) — the maze gate. Next step is therefore
 the maze route itself, entered where that guard stands.
 
+**The maze is a spiral, and tile probing does not solve it (measured 2026-11-30.3):** six approach
+tiles, three routes around the hedge block, and **walking south at every x from 2396 to 2426** all
+failed — not one leg got past z≈3412, so the player is confined to a corridor at z 3408-3411 and the
+rock sits in a different free region ~6 tiles south. The instrument is wrong, not the coordinates:
+we own the collision data (`server/content/maps`, `sdk/pathfinding.ts`, the engine's collision
+module), so an offline BFS gives the waypoint list for any maze in one command. Filed as #29.
+
 **Book read (step 5b, measured 2026-11-30):** `opheld1` on `Book on baxtorian` dispatches and
 `waterfall.ts STAGE=readbook` clicks through the pages — the stage-3 varp is server-side and not
 readable from the client, so the *observable* check is indirect: the L1 bookcase then answers
