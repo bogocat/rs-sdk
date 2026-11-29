@@ -1,0 +1,258 @@
+// Waterfall Quest, instrumented stage by stage (issue #15).
+//
+//   STAGE=start|island|book|golrie bash scripts/batch.sh <bot> waterfall.ts
+//
+// The repo's rule is instrument before you program: this runs one stage, prints what the world
+// actually contains at each step (position, nearby locs, journal), and stops. Once a stage is
+// understood the same code path becomes the real quest program.
+//
+// Stage map (docs/HERO-QUESTS.md, from server/content/scripts/quests/quest_waterfall):
+//   1 start   Almera (2522,3498), p_choice2 option 2
+//   2 island  be inside zone 0_39_54 (14,20)-(18,25) = x 2510-2514, z 3476-3481, talk Hudon
+//   3 book    Search the bookcase at (2520,3426) L1, then read Book on Baxtorian
+//   pebble    Golrie's crate (2548,9565) -> large key -> gate (2515,9575) -> Golrie -> pebble
+
+declare const process: { env: Record<string, string | undefined> };
+
+import { runScript } from '../../sdk/runner';
+import { placed } from './quest-lib';
+
+const STAGE = process.env.STAGE ?? 'start';
+const ALMERA = { x: 2522, z: 3498 };
+/** Zone 0_39_54 (14,20)-(18,25) — Hudon cannot hear you outside it. */
+const ZONE = { x1: 2510, z1: 3476, x2: 2514, z2: 3481 };
+const ROCK = { x: 2512, z: 3468 };
+const BOOKCASE = { x: 2520, z: 3426 };
+
+const pos = (sdk: any) => {
+    const p = sdk.getState()?.player;
+    return p ? { x: p.worldX, z: p.worldZ, level: p.level } : null;
+};
+const dump = (sdk: any, label: string) => {
+    const st = sdk.getState();
+    console.log(
+        `[wf] ${label} ` +
+            JSON.stringify({
+                pos: pos(sdk),
+                inv: (st?.inventory ?? []).map((i: any) => i.name),
+                journal: (st?.quests ?? []).find((q: any) => /waterfall/i.test(q.name))?.status ?? 'unknown',
+                npcs: (st?.nearbyNpcs ?? []).slice(0, 6).map((n: any) => `${n.name}@${n.x},${n.z}`),
+                locs: (st?.nearbyLocs ?? []).slice(0, 8).map((l: any) => `${l.name}@${l.x},${l.z}${l.optionsWithIndex?.length ? '[' + l.optionsWithIndex.map((o: any) => o.text).join('/') + ']' : ''}`),
+            })
+    );
+};
+
+await runScript(async ({ bot, sdk }) => {
+    if (!sdk.getState()?.inGame) throw new Error('not in game');
+    const lifeId0 = sdk.getState()?.player?.lifeId;
+
+    // --- a rope, if we do not have one (ground spawn, free) -------------------------------
+    const hasRope = () => !!sdk.findInventoryItem(/^rope$/i);
+
+    /**
+     * Rope is required *before* boarding the raft: the island is a peninsula and the only way
+     * back over the river is throwing the rope at the crossing rock (2512,3468), which needs the
+     * player inside zone 0_39_54 (14,20)-(18,25). The map-placed "Rope" objects the index lists
+     * are scenery with no ops — they are not pickable — so buy one. [lathas_shopkeeper] is the
+     * nearest trade NPC (2514,3385); the Khazard general store (2641,3171) stocks 30.
+     */
+    async function ensureRope(): Promise<boolean> {
+        if (hasRope()) return true;
+        const shops = [
+            { name: /shop keeper/i, x: 2514, z: 3385 },
+            { name: /shop keeper/i, x: 2641, z: 3171 },
+        ];
+        for (const shop of shops) {
+            await bot.walkTo(shop.x, shop.z, 3, { timeout: 180_000 }).catch(() => null);
+            const keeper = sdk.findNearbyNpc(/shop keeper|shopkeeper|bolkoy|yrsa/i, { reachable: true });
+            if (!keeper) {
+                console.log(`[wf] no shopkeeper near ${shop.x},${shop.z}`);
+                continue;
+            }
+            const open = await bot.openShop(keeper).catch((e: Error) => ({ success: false, message: e.message }));
+            console.log(`[wf] shop ${keeper.name}@${shop.x},${shop.z}: ` + JSON.stringify(open));
+            if (!open.success) continue;
+            const stock = (sdk.getState() as any)?.shop?.items?.map((i: any) => i.name).slice(0, 12);
+            console.log('[wf] stock: ' + JSON.stringify(stock));
+            const bought = await bot.buyFromShop(/^rope$/i, 1).catch((e: Error) => ({ success: false, message: e.message }));
+            console.log('[wf] buy rope: ' + JSON.stringify(bought));
+            await bot.closeShop().catch(() => null);
+            if (hasRope()) return true;
+        }
+        return hasRope();
+    }
+
+    if (STAGE === 'start') {
+        await bot.walkTo(ALMERA.x, ALMERA.z, 3, { timeout: 150_000 });
+        dump(sdk, 'at-almera');
+        const almera = sdk.findNearbyNpc(/almera/i, { reachable: true });
+        if (!almera) throw new Error('Almera not found near (2522,3498)');
+        const talk = await bot.talkTo(almera);
+        console.log('[wf] talk: ' + JSON.stringify(talk));
+        // p_choice2 → "How can I help?" is option 2.
+        for (let page = 0; page < 8; page++) {
+            const dlg = sdk.getDialog();
+            if (!dlg?.isOpen) break;
+            console.log('[wf] page ' + JSON.stringify(dlg.options.map((o: any) => `${o.index}:${o.text.trim()}`)));
+            const help = dlg.options.find((o: any) => /help/i.test(o.text));
+            const cont = dlg.options.find((o: any) => /continue|click here/i.test(o.text));
+            if (help) await sdk.sendClickDialog(help.index).catch(() => null);
+            else if (cont) await sdk.sendClickDialog(cont.index).catch(() => null);
+            else await sdk.sendClickDialog(dlg.options[0]?.index ?? 0).catch(() => null);
+            await sdk.waitForTicks(4).catch(() => null);
+        }
+        await bot.closeInterface().catch(() => null);
+        dump(sdk, 'after-almera');
+
+        // Walk into the zone and try the rope on the rock.
+        await bot.walkTo(Math.floor((ZONE.x1 + ZONE.x2) / 2), ZONE.z2 - 1, 0, { timeout: 90_000 }).catch(() => null);
+        dump(sdk, 'in-zone');
+        const rock = sdk.findNearbyLoc(/^rock$/i);
+        console.log('[wf] rock: ' + JSON.stringify(rock ? { x: rock.x, z: rock.z, opts: rock.optionsWithIndex?.map((o: any) => o.text) } : null));
+        if (rock && hasRope()) {
+            const use = await bot.useItemOnLoc(/^rope$/i, rock).catch((e: Error) => ({ success: false, message: e.message }));
+            console.log('[wf] rope-on-rock: ' + JSON.stringify(use));
+            await sdk.waitForTicks(10).catch(() => null);
+            dump(sdk, 'after-rope');
+        }
+
+        // If we ended up in the zone, talk to Hudon.
+        const hudon = sdk.findNearbyNpc(/hudon/i);
+        if (hudon) {
+            const t = await bot.talkTo(hudon).catch((e: Error) => ({ success: false, message: e.message }));
+            console.log('[wf] hudon talk: ' + JSON.stringify(t));
+            for (let page = 0; page < 10; page++) {
+                const dlg = sdk.getDialog();
+                if (!dlg?.isOpen) break;
+                console.log('[wf] hdlg ' + JSON.stringify(dlg.options.map((o: any) => `${o.index}:${o.text.trim()}`)));
+                const pick = dlg.options.find((o: any) => /help|mum|mother|mus/i.test(o.text)) ?? dlg.options.find((o: any) => /continue|click here/i.test(o.text)) ?? dlg.options[0];
+                if (pick) await sdk.sendClickDialog(pick.index).catch(() => null);
+                await sdk.waitForTicks(4).catch(() => null);
+            }
+            await bot.closeInterface().catch(() => null);
+            dump(sdk, 'after-hudon');
+        }
+    }
+
+    if (STAGE === 'raft' || STAGE === 'prep') {
+        const got = await ensureRope();
+        console.log('[wf] rope ready: ' + got);
+        if (STAGE === 'prep' || !got) {
+            dump(sdk, 'prep-done');
+            const out = await sdk.sendClickComponent(2458);
+            console.log('[wf] logout: ' + JSON.stringify(out));
+            return;
+        }
+    }
+
+    if (STAGE === 'raft') {
+        // `[oploc1,lograft_waterfall_quest]` teleports the player to 0_39_54_16_25 = (2512,3481)
+        // — the island, inside Hudon's zone — and, at stage 1, force-runs the Hudon dialogue.
+        await bot.walkTo(2509, 3493, 2, { timeout: 150_000 });
+        dump(sdk, 'at-raft');
+        const board = await bot.interactLoc(/log raft/i, /board/i).catch((e: Error) => ({ success: false, message: e.message }));
+        console.log('[wf] board raft: ' + JSON.stringify(board));
+        await sdk.waitForTicks(20).catch(() => null);
+        dump(sdk, 'after-raft');
+
+        // Hudon must be talked to *from the zone*. `talkTo` walks adjacent, which is z=3484 —
+        // outside the zone — so dispatch the interaction in place instead.
+        const hudonHere = sdk.findNearbyNpc(/hudon/i);
+        if (hudonHere) {
+            const res = await sdk.sendInteractNpc(hudonHere.index, 1);
+            console.log('[wf] hudon from zone: ' + JSON.stringify(res));
+            await sdk.waitForCondition((s: any) => s.dialog?.isOpen, 6000).catch(() => null);
+        }
+        for (let page = 0; page < 20; page++) {
+            const dlg = sdk.getDialog();
+            if (!dlg?.isOpen) break;
+            console.log('[wf] rdlg ' + JSON.stringify(dlg.options.map((o: any) => `${o.index}:${o.text.trim()}`)));
+            const pick = dlg.options.find((o: any) => /continue|click here/i.test(o.text)) ?? dlg.options[0];
+            if (pick) await sdk.sendClickDialog(pick.index).catch(() => null);
+            await sdk.waitForTicks(4).catch(() => null);
+        }
+        await bot.closeInterface().catch(() => null);
+        dump(sdk, 'after-raft-dialog');
+
+        // From the island: rope on the crossing rock, which requires being inside the zone and
+        // south of the rock (z greater than 3468).
+        const rock = sdk.findNearbyLoc(/^rock$/i);
+        console.log('[wf] rock: ' + JSON.stringify(rock ? { x: rock.x, z: rock.z } : null));
+        if (rock && hasRope()) {
+            // The rope is *thrown*: the server's handler force-walks the player to 8 tiles south
+            // of the rock itself (`forcewalk2(movecoord($rock_coord,0,0,8))`), so walking adjacent
+            // is impossible (the river is unroutable) and `bot.useItemOnLoc` correctly refuses.
+            // Dispatch the op from where we stand — 8 tiles south of the rock, inside the zone.
+            // Stand exactly 8 tiles south of the rock: the handler force-walks the player there
+            // itself, and a longer throw is refused.
+            await bot.walkTo(rock.x, rock.z + 8, 0, { timeout: 60_000 }).catch(() => null);
+            console.log('[wf] throw-from: ' + JSON.stringify(pos(sdk)));
+            const rope = sdk.findInventoryItem(/^rope$/i)!;
+            const use = await sdk.sendUseItemOnLoc(rope.slot, rock.x, rock.z, (rock as any).id ?? 1996);
+            console.log('[wf] throw rope: ' + JSON.stringify(use));
+            await sdk.waitForTicks(20).catch(() => null);
+            dump(sdk, 'after-rope');
+        }
+    }
+
+    if (STAGE === 'dungeon') {
+        // From the rock (2513,3468) the way in is one of the rockslides / overhanging rock.
+        // Try each and report where we end up: the dungeon is at z~9570.
+        // Measured: rockslide and overhanging rock are inert (unrouted, no op registered); the
+        // dead tree is the *fail* path (tumbles you to 0_39_53_31_21). The waterfall ledge doors
+        // at (2510-2512,3464) are the way in.
+        const candidates = [/^ledge$/i];
+        for (const re of candidates) {
+            const loc = sdk.findNearbyLoc(re);
+            if (!loc) {
+                console.log(`[wf] no ${re} in view`);
+                continue;
+            }
+            const before = pos(sdk);
+            const res = await sdk.sendInteractLoc(loc.x, loc.z, (loc as any).id, 1).catch((e: Error) => ({ success: false, message: e.message }));
+            console.log(`[wf] ${re} op1: ` + JSON.stringify({ loc: { x: loc.x, z: loc.z, name: loc.name }, res }));
+            await sdk.waitForTicks(12).catch(() => null);
+            const after = pos(sdk);
+            console.log(`[wf] ${re}: ${JSON.stringify(before)} -> ${JSON.stringify(after)}`);
+            if (after && Math.abs(after.z - (before?.z ?? 0)) > 500) break; // we are in the dungeon
+        }
+        dump(sdk, 'after-dungeon-try');
+        const golrie = sdk.findNearbyNpc(/golrie/i);
+        console.log('[wf] golrie: ' + JSON.stringify(golrie ? { x: golrie.x, z: golrie.z } : null));
+    }
+
+    if (STAGE === 'book') {
+        await bot.walkTo(BOOKCASE.x, BOOKCASE.z, 2, { timeout: 150_000 });
+        dump(sdk, 'at-bookcase');
+        const bookcase = placed('loc', /^bookcase$/i, BOOKCASE, { level: 1 });
+        console.log('[wf] bookcase row: ' + JSON.stringify(bookcase));
+        const res = await bot.interactLoc(/^bookcase$/i, /search/i).catch((e: Error) => ({ success: false, message: e.message }));
+        console.log('[wf] search: ' + JSON.stringify(res));
+        await sdk.waitForTicks(5).catch(() => null);
+        dump(sdk, 'after-search');
+        const book = sdk.findInventoryItem(/baxtorian/i);
+        if (book) {
+            console.log('[wf] book in pack: ' + book.name);
+            const use = await sdk.sendUseItem(book.slot).catch((e: Error) => ({ success: false, message: String(e) }));
+            console.log('[wf] read book: ' + JSON.stringify(use));
+            await sdk.waitForCondition((s: any) => s.dialog?.isOpen || !!s.interface?.isOpen, 5000).catch(() => null);
+            for (let page = 0; page < 12; page++) {
+                const dlg = sdk.getDialog();
+                if (!dlg?.isOpen) {
+                    if (sdk.getState()?.interface?.isOpen) await sdk.sendCloseModal().catch(() => null);
+                    break;
+                }
+                const pick = dlg.options.find((o: any) => /continue|click here/i.test(o.text)) ?? dlg.options[0];
+                if (pick) await sdk.sendClickDialog(pick.index).catch(() => null);
+                await sdk.waitForTicks(3).catch(() => null);
+            }
+            await bot.closeInterface().catch(() => null);
+        }
+        dump(sdk, 'after-read');
+    }
+
+    const end = sdk.getState();
+    if (end?.player?.lifeId !== lifeId0) console.log('[wf] NOTE: died during the run');
+    const logout = await sdk.sendClickComponent(2458);
+    console.log('[wf] logout: ' + JSON.stringify(logout));
+});
