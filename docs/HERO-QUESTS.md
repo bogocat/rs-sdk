@@ -427,6 +427,11 @@ gives. So there is an entrance we have not found yet — candidates are the `bax
 through the tomb itself (the tomb teleport target decodes to ~(2554,9844), and Golrie sits at
 (2515,9575) — the same basement, ~270 tiles away).
 
+**Book read (step 5b, measured 2026-11-30):** `opheld1` on `Book on baxtorian` dispatches and
+`waterfall.ts STAGE=readbook` clicks through the pages — the stage-3 varp is server-side and not
+readable from the client, so the *observable* check is indirect: the L1 bookcase then answers
+"you find nothing of interest" instead of handing over a second book.
+
 **Rune provisioning for step 13** (measured 2026-11-30): `w06` had **Air 25 / Water 6 / Earth 4
 already in the bank** — banking is the cheap answer, not a shop trip. `Betty` (3012,3259, Port
 Sarim) and `Aubury` (3253,3402, Varrock) both trade runes if a bot genuinely has none; a first

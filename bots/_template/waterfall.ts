@@ -195,6 +195,38 @@ await runScript(async ({ bot, sdk }) => {
         }
     }
 
+    if (STAGE === 'readbook') {
+        // Step 5b: reading the book is what sets stage 3 (`[opheld1,baxtorian_book_waterfall_quest]`).
+        const book = sdk.findInventoryItem(/baxtorian/i);
+        if (!book) throw new Error('no Book on Baxtorian in the pack (search the L1 bookcase in Hadley\'s house)');
+        const use = await sdk.sendUseItem(book.slot).catch((e: Error) => ({ success: false, message: String(e) }));
+        console.log('[wf] use book: ' + JSON.stringify(use));
+        await sdk.waitForCondition((s: any) => s.dialog?.isOpen || !!s.interface?.isOpen, 6000).catch(() => null);
+        for (let page = 0; page < 20; page++) {
+            const st2 = sdk.getState();
+            const dlg = sdk.getDialog();
+            if (!dlg?.isOpen) {
+                if (st2?.interface?.isOpen) await sdk.sendCloseModal().catch(() => null);
+                break;
+            }
+            const pick = dlg.options.find((o: any) => /continue|click here/i.test(o.text)) ?? dlg.options[0];
+            if (pick) await sdk.sendClickDialog(pick.index).catch(() => null);
+            await sdk.waitForTicks(2).catch(() => null);
+        }
+        await bot.closeInterface().catch(() => null);
+        dump(sdk, 'after-readbook');
+    }
+
+    if (STAGE === 'scout') {
+        // Generic: walk to SC_X/SC_Z and print what is there — used to find the gnome-village
+        // cave without guessing coordinates.
+        const x = Number(process.env.SC_X ?? 2520);
+        const z = Number(process.env.SC_Z ?? 3470);
+        const walk = await bot.walkTo(x, z, Number(process.env.SC_R ?? 4), { timeout: 180_000 });
+        console.log('[wf] scout walk: ' + JSON.stringify({ x, z, ok: walk.success, msg: walk.message }));
+        dump(sdk, 'scout');
+    }
+
     if (STAGE === 'runes') {
         // Step 13 needs 6 air + 6 water + 6 earth runes on the pillars. Betty (3012,3259, Port
         // Sarim) and Aubury (3253,3402, Varrock) both trade runes.
