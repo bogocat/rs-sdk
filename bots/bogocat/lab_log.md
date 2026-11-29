@@ -805,3 +805,45 @@ per level rather than comparing raw rates.
 **Also:** `chopburn`'s 47–88 xp/tick and "chopping alone" at 12.5 are the same chop — the
 difference is entirely the Firemaking burn of the log. Worth remembering before treating
 chopburn as a woodcutting benchmark.
+
+## 2026-11-29 (later) — travel in the policy, and a 10-session unattended run
+
+**Travel and death cost are now part of the score** (`scripts/lib/travel.ts`, 15 tests). A task
+declares `area: {x, z}`; the policy scores it
+
+```
+rate * session_ticks / (session_ticks + travel_ticks + death_chance * death_cost)
+```
+
+with `travel_ticks = chebyshev(here → area) / 2` and `death_cost = walk back from the respawn
+point (3221,3218) + 200 ticks if the walk back exceeds the loot window`. Consequences that fall
+out of the arithmetic rather than from a stickiness constant: a bot already in the area pays
+nothing and keeps ties; unmeasured tasks are tried nearest-first; a 45-second session can no
+longer justify a 63-tile walk it does not amortise.
+
+**Ten unattended sessions on `w06`** (fresh account this morning, now Mining 51 / Fletching 45+ /
+Woodcutting 62):
+
+| # | task | outcome | xp/tick | levels |
+| --- | --- | --- | --- | --- |
+| 1 | fletch | PASS | 32.3 | +8 |
+| 2 | thieve | PASS | 26.0 | +8 |
+| 3 | mine | PASS | 12.0 | +2 |
+| 4 | chopburn | PASS | 45.9 | +23 |
+| 5 | chopburn | ABORTED (hp) | 67.2 | +12 |
+| 6 | chopburn | FAIL (hp, 18 ticks) | 0 | 0 |
+| 7 | fletch | PASS | 35.4 | +5 |
+| 8 | thieve | ABORTED (error) | 14.5 | 0 |
+| 9 | thieve | ABORTED (hp) | 24.7 | +2 |
+| 10 | fletch | ABORTED (hp) | 26.5 | +2 |
+
+**Zero deaths**, 5 PASS / 4 ABORTED-with-progress / 1 FAIL, and the policy never ran out of
+tasks. Two things it proves and one it exposes:
+
+- The argmax does pick non-woodcutting activities (fletch, thieve, mine) — the M2 acceptance test
+  — and it picked the *nearest* unmeasured one (fletch at 9 tiles) over the mine at 62.
+- The ABORTED/FAIL split earns its keep: session 5 was 31,635 xp at 67.2/tick and would have
+  been a bare FAIL under the old boolean; session 6 was a genuine no-progress failure.
+- **HP, not policy, ended four of ten sessions.** w06 has no food and thieving/starvation chip it
+  to the floor. That is the food chain coming due exactly where the death-cost model says it
+  matters — and it is the next thing to fix, not the rates.

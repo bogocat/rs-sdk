@@ -26,6 +26,7 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync, rmSync } from 'fs';
 import { join } from 'path';
 
+import { scoreWithTravel, travelTicks, type Point } from './lib/travel';
 import {
     applyOutcome,
     computeOutcome,
@@ -63,6 +64,14 @@ type Task = TaskLike & {
     env?: Record<string, string>;
     /** Rate floor, xp/tick, below which a session is degenerate. See resolveRateFloor. */
     min_xp_per_tick?: number;
+    /** Where this task happens. Without it the task is scored as if it were already here. */
+    area?: Point;
+    /** Tiles within which the bot counts as "already at" the area (default 6). */
+    radius?: number;
+    /** Measured chance of dying on this task, 0..1. Defaults to 0 (unmeasured). */
+    death_chance?: number;
+    /** True when the bot may be carrying something the keep-3 does not cover. */
+    loot_at_risk?: boolean;
 };
 
 type Plan = {
@@ -171,6 +180,10 @@ function evalPrecondition(p: string, status: StatusFile | null): PreconditionVer
             return { ok: !missing(/tinderbox/i), why: missing(/tinderbox/i) ? 'no tinderbox' : 'tinderbox held' };
         case 'missing_tinderbox':
             return { ok: missing(/tinderbox/i), why: missing(/tinderbox/i) ? 'no tinderbox' : 'tinderbox held' };
+        case 'has_pickaxe':
+            return { ok: !missing(/pickaxe/i), why: missing(/pickaxe/i) ? 'no pickaxe' : 'pickaxe held' };
+        case 'has_knife':
+            return { ok: !missing(/^knife$/i), why: missing(/^knife$/i) ? 'no knife' : 'knife held' };
         case 'has_net':
             return { ok: !missing(/fishing net/i), why: missing(/fishing net/i) ? 'no fishing net' : 'net held' };
         case 'missing_net':
@@ -239,6 +252,14 @@ function freshness(status: StatusFile | null, plan: Plan): Freshness {
 /** A login that only observes and records state, so the next decision has fresh evidence. */
 const PROBE_TASK: Task = { id: 'probe', program: 'probe.ts', priority: 'repair', duration_ms: 20_000 };
 
+/** The bot's current position, as this world's status file last published it. */
+function positionOf(status: StatusFile | null): Point | null {
+    const p = status?.pos;
+    if (!p || !Array.isArray(p) || p.length < 2) return null;
+    const [x, z] = p;
+    return typeof x === 'number' && typeof z === 'number' ? { x, z } : null;
+}
+
 function levelFromXp(xp: number): number {
     for (let i = 98; i >= 0; i--) if (xp >= xpForLevel(i + 1)) return Math.min(i + 2, 99);
     return 1;
@@ -270,8 +291,45 @@ function questLevels(task: Task, status: StatusFile | null, plan: Plan): number 
  * levels-per-tick. `xpPerTick / marginal_xp(next level)` is directly comparable across
  * skills, which is why breadth falls out of it for free (low levels are cheap).
  */
-function scoreTask(task: Task, record: TaskRecord | undefined, status: StatusFile | null, plan: Plan, ledger: Ledger): number {
+function scoreTask(
+    task: Task,
+    record: TaskRecord | undefined,
+    status: StatusFile | null,
+    plan: Plan,
+    ledger: Ledger,
+    here: Point | null,
+    tickMs: number
+): number {
     if (targetMet(task, status)) return -1;
+    const raw = rawScore(task, record, status, plan, ledger);
+    if (raw <= 0) return raw;
+    // Where the work happens decides how much of that rate survives the trip. Without an
+    // `area` in the plan we cannot do better than the old behaviour, so say so once per task.
+    if (!task.area) {
+        if (raw !== Number.POSITIVE_INFINITY) warnOnce(`task "${task.id}" has no area - scoring it as if the bot were already there`);
+        return raw;
+    }
+    const sessionTicks = Math.max(1, Math.round((task.duration_ms ?? 45_000) / tickMs));
+    return scoreWithTravel({
+        ratePerTick: raw,
+        sessionTicks,
+        here,
+        area: task.area,
+        radius: task.radius,
+        deathChance: task.death_chance,
+        lootAtRisk: task.loot_at_risk,
+    });
+}
+
+const warned = new Set<string>();
+function warnOnce(msg: string): void {
+    if (warned.has(msg)) return;
+    warned.add(msg);
+    log(`warn: ${msg}`);
+}
+
+/** The task's rate in levels-per-tick, before travel and death are priced in. */
+function rawScore(task: Task, record: TaskRecord | undefined, status: StatusFile | null, plan: Plan, ledger: Ledger): number {
     if (task.priority === 'quest') {
         // A quest is a one-off: its value is the levels it pays, its cost the ticks it took last
         // time. Unmeasured quests score highest (explore first), same as training.
@@ -332,12 +390,32 @@ function selectTask(plan: Plan, ledger: Ledger, status: StatusFile | null, fresh
     const repairs = runnable.filter(t => t.priority === 'repair');
     if (repairs.length > 0) return repairs[0]!;
 
+    const here = positionOf(status);
+    const tickMs = plan.profile === 'community' ? 400 : 100;
     const ranked = runnable
         .filter(t => t.priority !== 'repair')
-        .map(t => ({ task: t, score: scoreTask(t, ledger.tasks[t.id], status, plan, ledger) }))
+        .map(t => {
+            const score = scoreTask(t, ledger.tasks[t.id], status, plan, ledger, here, tickMs);
+            // Ties among unmeasured tasks ("explore") are broken by the walk: trying the nearest
+            // unknown beats walking 63 tiles to be surprised.
+            const walk = t.area && here ? travelTicks(here, t.area) : Number.MAX_SAFE_INTEGER;
+            return { task: t, score, walk };
+        })
         .filter(x => x.score >= 0)
-        .sort((a, b) => b.score - a.score);
-    if (ranked[0]) return ranked[0].task;
+        .sort((a, b) => (b.score === a.score ? a.walk - b.walk : b.score - a.score));
+    if (ranked[0]) {
+        // The policy is only auditable if it says what it compared: SUPERVISE_SCORES=1 logs the
+        // ranked rates (already discounted for travel/death) before the pick.
+        if (process.env.SUPERVISE_SCORES) {
+            for (const r of ranked) {
+                log(
+                    `  cmp ${r.task.id.padEnd(12)} score=${r.score === Number.POSITIVE_INFINITY ? 'explore' : r.score.toFixed(4)}` +
+                        `${r.walk !== Number.MAX_SAFE_INTEGER ? ` walk=${r.walk}t` : ''}`
+                );
+            }
+        }
+        return ranked[0].task;
+    }
 
     // Nothing runnable and the evidence is stale: one cheap session buys fresh evidence for
     // every precondition, instead of a login spent on a task that cannot work.

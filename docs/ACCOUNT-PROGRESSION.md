@@ -93,6 +93,12 @@ plan.json  ──►  supervisor  ──►  bounded batch  ──►  verifier 
  verifiers)                                             hiscores)        alerts)
 ```
 
+A task may declare `area: {x, z}`. The policy then scores it as
+`rate * session_ticks / (session_ticks + travel_ticks + death_chance * death_cost)` — see
+`scripts/lib/travel.ts`. A bot that is already in the area pays nothing, so it keeps winning
+ties (that is the hysteresis), and unmeasured ("explore") tasks are tried nearest-first instead
+of in plan order.
+
 **`bots/<bot>/plan.json`** — declarative, not code. An ordered ladder of tasks. Task kinds:
 `repair` (pre-empts), `quest` (one-off, journal-gated), `train` (default, ranked by rate):
 
