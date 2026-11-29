@@ -195,6 +195,26 @@ await runScript(async ({ bot, sdk }) => {
         }
     }
 
+    if (STAGE === 'escape') {
+        // The way off the island without a rope: the crossing rock's op1 "Swim to" drowns the
+        // player, who is then washed ashore at `^waterfall_fail_coord` = (2527,3413) — the
+        // mainland, north of the river — for 8 damage. Logging out does NOT help: position
+        // persists across sessions (`PlayerLoading.ts:75`), so relogging puts you back here.
+        const before = pos(sdk);
+        const rock = sdk.findNearbyLoc(/^rock$/i) ?? sdk.findNearbyLoc(/crossing/i);
+        console.log('[wf] escape rock: ' + JSON.stringify(rock ? { x: rock.x, z: rock.z, opts: (rock as any).optionsWithIndex?.map((o: any) => o.text) } : null));
+        if (rock) {
+            // "Swim to" may need a walk toward the rock first; the handler force-moves us.
+            await bot.walkTo(rock.x, rock.z + 8, 0, { timeout: 60_000 }).catch(() => null);
+            const opt = (rock as any).optionsWithIndex?.find((o: any) => /swim/i.test(o.text))?.opIndex ?? 1;
+            const res = await sdk.sendInteractLoc(rock.x, rock.z, (rock as any).id ?? 1997, opt).catch((e: Error) => ({ success: false, message: String(e) }));
+            console.log('[wf] swim: ' + JSON.stringify(res));
+            await sdk.waitForTicks(25).catch(() => null);
+        }
+        dump(sdk, 'after-escape');
+        console.log('[wf] escaped: ' + JSON.stringify({ from: before, to: pos(sdk) }));
+    }
+
     if (STAGE === 'readbook') {
         // Step 5b: reading the book is what sets stage 3 (`[opheld1,baxtorian_book_waterfall_quest]`).
         const book = sdk.findInventoryItem(/baxtorian/i);
