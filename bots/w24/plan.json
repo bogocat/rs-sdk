@@ -7,6 +7,23 @@
   "max_status_age_s": 1800,
   "tasks": [
     {
+      "id": "thieve",
+      "program": "thieve.ts",
+      "priority": "train",
+      "area": {
+        "x": 3221,
+        "z": 3219
+      },
+      "target": {
+        "Thieving": 40
+      },
+      "duration_ms": 30000,
+      "env": {
+        "THIEF_X": "3221",
+        "THIEF_Z": "3219"
+      }
+    },
+    {
       "id": "repair",
       "program": "repair.ts",
       "priority": "repair",

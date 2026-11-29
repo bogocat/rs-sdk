@@ -970,3 +970,24 @@ that precondition made fletching the highest-rate task on the board (25.8–29.7
 
 That is the "fresh account, unattended, oracle moved" bar from AGENT-DESIGN, met by the *policy*
 rather than by a single script.
+
+## 2026-11-30 (pre-dawn) — breadth-first, observed
+
+Added `thieve` to `w24`'s plan (an untouched skill, so the policy scores it "explore first") and
+ran four more sessions. The comparator now prints its reasoning:
+
+```
+cmp fletch score=0.0036 walk=3t     -> session 1: thieve  PASS 27.7 xp/tick  +32 levels
+cmp fletch score=0.0035 walk=14t    -> session 2: fletch  PASS 15.3 xp/tick  +11 levels
+cmp thieve score=0.0035 walk=2t
+                                     -> session 3: food    PASS  9.7 xp/tick   +6 levels  (repair pre-emption: no_food)
+cmp thieve score=0.0034 walk=6t     -> session 4: thieve  PASS 39.1 xp/tick  +11 levels
+cmp fletch score=0.0029 walk=8t
+```
+
+Four more passes, four passes, **`w24` now 14/14 sessions, 330 levels, 199,632 xp, zero
+deaths** — and the policy explored the untouched skill on its own, then returned to it when its
+measured rate (39.1 xp/tick) beat fletching's.
+
+The interesting bit is not the levels; it is that nothing in the plan says "do thieving first".
+The order came from marginal-xp-per-level, measured rates, and the walk length.
