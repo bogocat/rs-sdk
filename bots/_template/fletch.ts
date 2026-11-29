@@ -46,7 +46,8 @@ const DROP_UNUSABLE_LOGS = process.env.DROP_UNUSABLE_LOGS !== '0';
 const DROP_BOWS_EVERY = Number(process.env.DROP_BOWS_EVERY ?? 5);
 const BOW_OR_SHAFT = /^(unstrung )?(short ?bow|long ?bow)$|arrow shaft/i;
 /** Make 10 at a time: the named button is make-1 and costs a dialog per item (231 ticks/bow). */
-const BATCH = (Number(process.env.FLETCH_BATCH ?? 10) === 5 ? 5 : Number(process.env.FLETCH_BATCH ?? 10) === 1 ? 1 : 10) as 1 | 5 | 10;
+/** 1/5/10 click a quantity button; 28 uses Make X + the count dialog (one open per pack). */
+const BATCH = Number(process.env.FLETCH_BATCH ?? 28);
 
 const xp = (sdk: any, name: string) => sdk.getSkill(name)?.experience ?? 0;
 const count = (sdk: any, re: RegExp) => (sdk.getState()?.inventory ?? []).filter((i: any) => re.test(i.name)).reduce((n: number, i: any) => n + i.count, 0);

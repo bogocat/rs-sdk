@@ -10,7 +10,13 @@
 // 9-12). The named button is always "make 1", so the SDK's product resolver — which matches by
 // name, correctly, because names are the only stable labels — can only ever make one item per
 // dialog. That costs a full re-open for every item: measured 231 ticks per bow at the
-// single-item rate versus 40 ticks for 15 products through the quantity button.
+// single-item rate versus 37-47 ticks for ten through the quantity button.
+//
+// Above 10 there is no button: "Make X" opens a numeric prompt (`ServerProt.P_COUNTDIALOG`),
+// which the lite client tracks (`lite/protocol/incoming.ts`) and `sdk.sendCountDialog` answers
+// with `RESUME_P_COUNTDIALOG` (opcode 180). That is the same path as Withdraw-X/Deposit-X, so
+// arbitrary quantities are available headlessly — measured: `sendCountDialog(12)` on a Make X
+// click returned "Submitted 12 to count dialog" and fletched what the pack allowed.
 //
 // This helper finds the product group by its name, then clicks the quantity button that belongs
 // to *that* group (the product's index minus 3, 2 or 1 for Make X / Make 10 / Make 5), waits for
@@ -22,8 +28,8 @@ import type { BotSDK } from '../../sdk/index';
 export type MakeResult = {
     /** Products the batch turned out, from the dialog labels (e.g. "Long Bow"). */
     product: string;
-    /** Quantity button used. */
-    quantity: 1 | 5 | 10;
+    /** Quantity requested (via a Make X count dialog when > 10). */
+    quantity: number;
     xpGained: number;
     ticks: number;
     /** Inventory count of the product before/after, when the product is an inventory item. */
@@ -84,7 +90,8 @@ export async function makeQuantity(opts: {
     bot: BotActions;
     sdk: BotSDK;
     product: string;
-    quantity: 1 | 5 | 10;
+    /** 1/5/10 click their own button; anything above 10 goes through Make X + the count dialog. */
+    quantity: number;
     sourceSlot: number;
     targetSlot: number;
     /** Skill to measure (default Fletching). */
@@ -114,10 +121,30 @@ export async function makeQuantity(opts: {
         await sdk.sendCloseModal().catch(() => null);
         return null;
     }
-    const button = group.find(o => QUANTITY_LABEL[quantity].test(o.text.trim())) ?? group[group.length - 1]!;
-    // The dialog path and the interface path take different click entry points.
+    // Above 10 there is no button: click Make X and answer the numeric prompt the server opens
+    // (`P_COUNTDIALOG` → `sdk.sendCountDialog`, client opcode RESUME_P_COUNTDIALOG). The lite
+    // client tracks the prompt in `lite/protocol/incoming.ts`, so this works headlessly.
+    const button =
+        quantity > 10
+            ? group.find(o => /^make\s*x$/i.test(o.text.trim()))
+            : (group.find(o => QUANTITY_LABEL[quantity as 1 | 5 | 10].test(o.text.trim())) ?? group[group.length - 1]!);
+    if (!button) return null;
     if (st?.dialog?.isOpen) await sdk.sendClickDialog(button.index);
     else await sdk.clickInterfaceOption({ index: button.index, text: button.text } as never);
+    if (quantity > 10) {
+        // The prompt arrives a tick or two after the click; retry briefly rather than firing the
+        // count at a client that has not opened the dialog yet.
+        let sent = false;
+        for (let attempt = 0; attempt < 6 && !sent; attempt++) {
+            await sdk.waitForTicks(1).catch(() => null);
+            const res = await sdk.sendCountDialog(quantity).catch(() => null);
+            sent = !!res?.success;
+        }
+        if (!sent) {
+            await sdk.sendCloseModal().catch(() => null);
+            return null;
+        }
+    }
 
     // Wait for the batch to finish: xp stops moving and either the dialog closed or the inputs
     // are gone. Bounded by the stall guard so a wedged dialog cannot eat the session.
