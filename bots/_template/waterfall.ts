@@ -195,6 +195,31 @@ await runScript(async ({ bot, sdk }) => {
         }
     }
 
+    if (STAGE === 'runes') {
+        // Step 13 needs 6 air + 6 water + 6 earth runes on the pillars. Betty (3012,3259, Port
+        // Sarim) and Aubury (3253,3402, Varrock) both trade runes.
+        const need: Array<[RegExp, number]> = [[/^air rune$/i, 6], [/^water rune$/i, 6], [/^earth rune$/i, 6]];
+        const held = (re: RegExp) => (sdk.getState()?.inventory ?? []).filter((i: any) => re.test(i.name)).reduce((n: number, i: any) => n + i.count, 0);
+        const missing = need.filter(([re, n]) => held(re) < n);
+        console.log('[wf] runes missing: ' + JSON.stringify(missing.map(([re, n]) => `${re.source}:${held(re)}/${n}`)));
+        if (missing.length === 0) {
+            console.log('[wf] already carrying 6/6/6');
+        } else {
+            await bot.walkTo(3012, 3262, 3, { timeout: 180_000 });
+            const betty = sdk.findNearbyNpc(/betty/i, { reachable: true });
+            if (!betty) throw new Error('Betty not found near Port Sarim');
+            const open = await bot.openShop(betty);
+            console.log('[wf] shop: ' + JSON.stringify(open));
+            for (const [re, n] of missing) {
+                const want = n - held(re);
+                const res = await bot.buyFromShop(re, want).catch((e: Error) => ({ success: false, message: e.message }));
+                console.log(`[wf] buy ${re.source} x${want}: ` + JSON.stringify(res));
+            }
+            await bot.closeShop().catch(() => null);
+        }
+        dump(sdk, 'runes');
+    }
+
     if (STAGE === 'swing') {
         // wiki/quests/waterfall-quest.md step 3: "Use a rope on the rock in the river to cross
         // safely. Then use the rope on the dead tree to swing across." The dead tree's op1
