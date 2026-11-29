@@ -427,6 +427,18 @@ gives. So there is an entrance we have not found yet — candidates are the `bax
 through the tomb itself (the tomb teleport target decodes to ~(2554,9844), and Golrie sits at
 (2515,9575) — the same basement, ~270 tiles away).
 
+**Gnome cave located (steps 6-8, measured 2026-11-30):** the entrance is
+`Hollowed rock [gnome_caveentrance#194] ops=Enter` at **(2408,3417)** — found by arithmetic, not
+scouting: the interior `gnome_caveladder` sits at (2409,9818), and 9818 − 6400 (the basement
+offset) = 3418. Two routing facts came out of trying to walk there:
+
+- `walkTo` cannot cross floors: from upstairs in Hadley's house it reports "destination
+  unreachable ... may be underground or on a different plane". Climb down first.
+- from the village side the path stops **6 tiles short at (2407,3411)** — "the rest is unroutable
+  (locked door or separate room?)" — with a **Gnome guard** at (2412,3417). The hollowed rock is
+  inside the village's gated area, i.e. the wiki's "navigate the maze" step is a real gate and not
+  flavour text.
+
 **Book read (step 5b, measured 2026-11-30):** `opheld1` on `Book on baxtorian` dispatches and
 `waterfall.ts STAGE=readbook` clicks through the pages — the stage-3 varp is server-side and not
 readable from the client, so the *observable* check is indirect: the L1 bookcase then answers
