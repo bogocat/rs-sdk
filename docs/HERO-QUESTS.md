@@ -245,7 +245,9 @@ Both "blockers" in the table above were answered by `server/content` in seconds:
 
 ### Next quests (unchanged ranking, now cheaper to build)
 
-Tree Gnome Village (+10, 6 logs) and Fight Arena (+13, combat) are the next ladder rungs;
+Waterfall Quest is the prize (two skills to ~73 — see the stage map above) but it is gated on
+banking + the raft/Hudon sequence + a rune puzzle, so it is a multi-session build; Fight Arena
+(+13, combat) and Tree Gnome Village (+10, 6 logs) are the cheaper next rungs;
 Doric's Quest / Sheep Shearer / Imp Catcher are stage-0 QP fillers that should each be
 ~1 hour with the recipe above. Waterfall (+22) is the first real prize.
 
@@ -318,3 +320,46 @@ Village (+10) and Fight Arena (+13), then the stage-0 fillers.
 `chopburn.ts` has no drop-on-full branch (found twice now): with a 28/28 pack it spends a whole
 session on one chop and the stall guard ends it. `woodcut.ts` has the branch; port it before
 running chopburn on a full pack.
+
+## Waterfall Quest — stage map from the server scripts (2026-11-29)
+
+Read of `server/content/scripts/quests/quest_waterfall/**` before writing a program, because this
+is the highest-value quest in the game here and the one with the most hidden gates.
+
+**Reward** (`quest_waterfall.rs2:491-492`): `stat_advance(attack, 137500)` +
+`stat_advance(strength, 137500)` — at `xpRate: 25` that is 343,750 client xp in **each** of Attack
+and Strength, i.e. both from level 1 to ~73, for one quest.
+
+**Stages** (`configs/quest_waterfall.constant`, varp `%waterfall_quest`):
+
+| stage | meaning | what advances it |
+| --- | --- | --- |
+| 1 | started | Almera, choice **2** ("How can I help?") — `p_choice2`, so it is option 2 of two |
+| 2 | spoke to Hudon | Hudon refuses unless the player is **in zone 0_39_54 (14,20)-(18,25)** — "Hudon can't hear you because of the noise of the waterfall \\| Perhaps the acoustics would be better from that island?" That zone is the island, i.e. the raft/rope sequence |
+| 3 | opened the book on Baxtorian | reading the book |
+| 4 | entered Glarial's tomb | use the **pebble** on Glarial's tombstone, then the slab slides back and teleports the player to 0_39_153_58_52 |
+| 5 | entered the waterfall | needs **Glarial's amulet equipped** |
+| 6 | entered the puzzle room | — |
+| 8 | placed the amulet on the statue | — |
+| 10 | poured the ashes, took the treasure | quest complete |
+
+**The gate that shaped this session.** `waterfall_can_enter_glarials_tomb()` refuses entry if the
+player carries **any** weapon, armour, cape, shield, tool (knife, needle, thread), rune, arrow,
+bow, log, leather or clue — in the inventory *or* worn. A working bot carries an axe, a knife, a
+pickaxe, a tinderbox and runes; every one of them blocks the tomb. So the quest is gated on a
+**banking** primitive that did not exist — now it does (`bots/_template/bank.ts`, verified:
+deposited 425 items, pack empty, withdrawals whitelisted).
+
+**Puzzle room** (`waterfall_pillars.rs2`): six pillars at `0_40_154 (2,54) (2,56) (2,58) (9,54)
+(9,56) (9,58)`, each accepting an air, earth or water rune via *use rune on pillar*. Progress is
+18 bits in `%pillar_waterfall_quest` — 3 runes × 6 pillars — so the correct assignment is a
+brute-forceable 3^6 = 729 states against an observable (the door), not something to guess from the
+wiki.
+
+**Failure mode**: the whirlpool/chalice path can wash the player downstream
+(`p_teleport(^waterfall_fail_coord)` = 0_39_53_31_21), so step verification must be
+"where am I now", not "did the click succeed".
+
+**Ordering of work left**: (1) banking ✓, (2) raft/rope to the island + Hudon, (3) book, (4) tomb
+with an empty pack + pillars, (5) amulet/statue/urn/chalice. Two to three supervised sessions,
+not one.
