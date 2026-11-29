@@ -214,7 +214,42 @@ await runScript(async ({ bot, sdk }) => {
         if (Math.abs((pos(sdk)?.z ?? 0) - 9570) > 500) {
             const walk = await bot.walkTo(ENTRANCE.x, ENTRANCE.z, 2, { timeout: 240_000 });
             console.log('[wf] walk to cave: ' + JSON.stringify({ ok: walk.success, msg: walk.message }));
-            // The rock sits behind the village's hedge maze: a direct walk stops ~6 tiles short.
+            // The rock sits behind the village's hedge maze: a direct walk from the north stops
+            // ~6 tiles short because it is in a different free region. Try approaching it from
+            // other sides by walking around the hedge block, and take the first route that makes
+            // the rock actually reachable.
+            // Scan the reachable band for an opening: from the north corridor, try walking
+            // straight south at every x, and stop at the first one that gets past z=3414.
+            let through: { x: number; z: number } | null = null;
+            for (let x = 2396; x <= 2426 && !through; x += 2) {
+                const w = await bot.walkTo(x, 3422, 0, { timeout: 25_000 }).catch(() => null);
+                const now = pos(sdk);
+                const passed = !!w?.success && (now?.z ?? 0) >= 3415;
+                console.log(`[wf] south at x=${x}: ` + JSON.stringify({ ok: !!w?.success, pos: now }));
+                if (passed) through = { x, z: now!.z };
+            }
+            console.log('[wf] opening: ' + JSON.stringify(through));
+            const ROUTES: Array<Array<{ x: number; z: number }>> = [
+                [{ x: 2408, z: 3440 }, { x: 2408, z: 3430 }],
+                [{ x: 2432, z: 3411 }, { x: 2432, z: 3430 }, { x: 2420, z: 3430 }],
+                [{ x: 2385, z: 3411 }, { x: 2385, z: 3430 }, { x: 2400, z: 3430 }],
+            ];
+            for (const route of ROUTES) {
+                let ok = true;
+                for (const leg of route) {
+                    const w = await bot.walkTo(leg.x, leg.z, 0, { timeout: 45_000 }).catch(() => null);
+                    if (!w?.success) {
+                        ok = false;
+                        break;
+                    }
+                }
+                const now = pos(sdk);
+                console.log(`[wf] route via ${route.map(l => `${l.x},${l.z}`).join(' -> ')}: ` + JSON.stringify({ ok, pos: now }));
+                if (!ok) continue;
+                const direct = await bot.walkTo(ENTRANCE.x, ENTRANCE.z, 0, { timeout: 45_000 }).catch(() => null);
+                console.log('[wf] direct to rock from there: ' + JSON.stringify({ ok: !!direct?.success, msg: direct?.message }));
+                if (direct?.success) break;
+            }
             // Try approach tiles around it and take the first that is actually reachable.
             const approaches = [
                 { x: ENTRANCE.x, z: ENTRANCE.z - 1 },
