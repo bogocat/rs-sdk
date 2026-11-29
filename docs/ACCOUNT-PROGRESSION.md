@@ -152,6 +152,15 @@ where `marginal_xp(L)` comes from the curve (level 10 → 1,520; 20 → 3,050; 3
 That automatically yields breadth early, depth later, and it self-corrects when a measured
 rate is worse than expected.
 
+**The one thing that beats every row below: quests.** A quest pays a fixed reward, and at
+`xpRate: 25` that reward is 250x the wiki number in server terms. Waterfall Quest is
+`stat_advance(attack, 137500)` + `stat_advance(strength, 137500)` in the server's own script
+(`quest_waterfall.rs2:491-492`) = 687,500 client xp across two skills for one quest, i.e. Attack
+and Strength 1 -> ~73 each. Measured quest sessions: Cook's Assistant 596 ticks for +29 levels,
+Restless Ghost 1,053 ticks for +46 — **~0.04-0.05 levels per tick, roughly 100x any training
+rate in this table** (chopburn at Woodcutting 68 is ~0.0004). Questing is not a side activity;
+it is the argmax whenever an unlockable quest is available, which is why quests are plan tasks.
+
 Measured so far (local world, 100 ms ticks; the community server pays the same ticks per
 action at 400 ms). Survival, not speed, is what caps these numbers today: sessions end when
 HP runs out, not when the xp budget does. Thieving is the sharpest case — it is the best
@@ -181,6 +190,7 @@ pricier than the keep-3 — it is not, and that is where the food chain earns it
 | firemaking alone, fletching, cooking | ? | M2 | — |
 | `throughput.ts` probe (walk loop) | 0 (no xp) | capacity baseline: 380 act/s at 8 bots | 8-bot run |
 | **mining** (copper/tin, SE Varrock; zero hostiles within 12) | **15.3–23.3** | 11 ore per 30 s, 28 ticks/ore, no damage taken across 5 traces; Mining 1→51 | traces `w06`, 30-45 s |
+| **burning alone** (logs pre-stocked) | **41.4** | 12 logs in 290 ticks, 24 ticks/burn, 1,000 client xp per log — the burn is nearly free next to the chop | `w06`, 3 traces |
 | **chopping alone** (same spot, no burning) | **12.5** | 10 logs / 50 s; 625 client xp per log, ~50 ticks/log. Chopburn's 47–88 comes from *burning* those logs for Firemaking | `w06` stock phase |
 | **fletching alone** (logs pre-stocked) | **6.2** | 250 client xp per longbow, ~40 ticks/bow once batched — the action itself, not the dialog | `w06` fletch phase |
 | fletching + WC, same session | 14.0 | sum of the two halves, so the split above is additive and checkable | `w06` 100 s |
