@@ -397,6 +397,26 @@ Each link below is a line in `quest_waterfall.rs2` / `golrie.rs2`, not a wiki cl
 | 11 | statue of Baxtorian (2566,9916) | use the amulet on it → stage 8 |
 | 12 | chalice `baxtorian_chalice` | use the **urn full** on it → stage 10, quest complete, `stat_advance(attack, 137500)` + `(strength, 137500)` |
 
+**Glarial's tomb, measured 2026-11-30.5 (`w06`):** use the pebble on the Tombstone of Glarial
+(2558,3444) with a **peaceful pack** (`waterfall_can_enter_glarials_tomb` refuses a weapon, armour,
+cape, shield, rune, arrow, bow, log, knife, needle, thread, leather or clue — carried *or* worn;
+`bank.ts KEEP="Glarial's pebble,Shrimps,Anchovies"` is the tool) → "The stone slab slides back
+revealing a ladder down" → **(2554,9844)**. Inside: the closed chest `#1994` at (2530,9844)
+`Open` then `Search` → **Glarial's amulet**; the coffin "Tomb of glarial" `#1993` at (2542,9811)
+`Search` → **Glarial's urn**. Both obtained.
+
+**The tomb is a third combat room** — the landing tile publishes a zombie, a moss giant, a skeleton
+and two goblins within 6 tiles — and the first attempt died *standing over the opened chest* after
+taking the coffin detour first. **Do the chest first.** More important than any ordering tweak:
+`w06` could not survive these rooms at HP 34 / Strength 1 / Defence 1 and died three times losing
+the quest items; ten minutes of `combat.ts COMBAT_PUMP=strength` (HP 34 → 49, Strength 1 → 59,
+13.6 xp/tick) made the identical program run clean. **Capability is a precondition for the dungeon
+legs, not a variable to tune around.**
+
+Two instrument notes: missing an item at the end of a session is not proof it never arrived (the
+coffin's urn showed up at the start of the next session — the published-state lag outlived the
+session boundary), and cooked-food detection is a whitelist that must include `anchovies`.
+
 ### The route, from the local wiki (`wiki/quests/waterfall-quest.md`)
 
 I spent a session probing locs for the dungeon entrance while the answer sat in the repo's own
