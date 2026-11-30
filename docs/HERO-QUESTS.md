@@ -419,7 +419,8 @@ after the message** — the inventory dump right after showed nothing, the next 
 `Book on baxtorian` in the pack). My earlier "Golrie is reachable only via the tomb" reading was
 wrong: he is in the **Tree Gnome Village** cave.
 
-**The one gate still unmeasured (superseded by the route above): how a first-time player reaches Golrie.** The rock crossing lands
+**The one gate still unmeasured — RESOLVED 2026-11-30.4, see "The maze is not a maze" below: the
+cellar ladder at (2533,3155).** How a first-time player reaches Golrie: The rock crossing lands
 on the rock (2513,3468); the dead tree is the fail path; rockslide and overhanging rock are inert;
 the ledge door needs the amulet, which comes *from the tomb*, which needs the pebble, which Golrie
 gives. So there is an entrance we have not found yet — candidates are the `baxtorian_door`
@@ -454,6 +455,45 @@ failed — not one leg got past z≈3412, so the player is confined to a corrido
 rock sits in a different free region ~6 tiles south. The instrument is wrong, not the coordinates:
 we own the collision data (`server/content/maps`, `sdk/pathfinding.ts`, the engine's collision
 module), so an offline BFS gives the waypoint list for any maze in one command. Filed as #29.
+
+**The maze is not a maze, and the rock is not the way in (settled 2026-11-30.4, #29).** The
+collision map answers what three sessions of tile probing could not: the Tree Gnome Village
+interior — everything south of the hedge line at z≈3412, 10,869 tiles including the gates at
+(2380-2384, 3425-3437) and the hollowed rock — has **no walkable adjacency to the open world at
+all**. Not "a route we have not found": zero tiles shared with the mainland region, and no loc
+with a movement op on the seam (the seam carries one loc, a flax plant). The corridor the bot was
+stuck in is the *mainland* side of that hedge; `walkTo`'s "six tiles short" was correct and
+telling the truth.
+
+The snapshot is not stale either: `sdk/collision-data.json` was fetched from the community server
+on 2026-11-07, and the local world's own `/api/exportCollision` agrees with it on every tile except
+six on level 3 elsewhere. Both worlds say the same thing.
+
+So the entrance is an op, not a walk, and the world index says which one. **Glarial's pebble comes
+from Golrie's chamber, entered by the cellar ladder `ladder_cellar#1754` at (2533,3155)**
+(`Climb-down` → `+6400` in z, `ladders.rs2:83-85`) which lands at (2533,9555), 35 tiles from
+Golrie (2515,9581). Measured end to end on `w06` 2026-11-30:
+
+| step | evidence |
+| --- | --- |
+| surface walk to the ladder | `walkRoute` 141 waypoints from Lumbridge to (2533,3156), no combat |
+| `Climb-down` | L0 (2533,3156) → L0 (2533,9556) |
+| crate `golrie_crate_waterfall_quest#1990` (2548,9565) | "You search the crate / and find a large key" — but the *item is named "A key"* |
+| gate `golrie_gate_waterfall_quest#1991` (2515,9575) | from the north side: "The gate is locked."; one tile further out: "The key fits the gate / You open the gate and walk through" |
+| Golrie `golrie_waterfall_quest#306` (2515,9581) | dialogue runs, "You give Golrie the key.", **`Glarial's pebble` in the pack** |
+
+Three traps in that table, all of them the repo's recurring failure shape:
+
+- **The item is not the message.** The crate says "large key"; the obj config
+  (`quest_waterfall/configs/*.obj:17`) names it **A key**. A `/large key/i` inventory test never
+  matched, so the program re-searched the crate for twelve rounds while the hobgoblins ate a
+  34-HP account to zero. Message evidence and inventory evidence have to be checked separately.
+- **A 3x3 loc has more than one side.** Using the key from (2515,9575) answered "locked"; the same
+  key from (2515,9576) worked. Try both sides before concluding a gate is impassable.
+- **The chamber is a combat dungeon.** Nine hobgoblins (level 28) ring the ladder and the gate,
+  zombies and giant bats ring the crate (`bun scripts/world-index.ts '.*' --type npc --near
+  2520,9570 --radius 45`). `w24` died there on the first attempt. Go in with cooked food, eat
+  above 60%, and only fight below 40% — it is a smash-and-grab, not a grind.
 
 **Book read (step 5b, measured 2026-11-30):** `opheld1` on `Book on baxtorian` dispatches and
 `waterfall.ts STAGE=readbook` clicks through the pages — the stage-3 varp is server-side and not

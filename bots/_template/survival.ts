@@ -59,7 +59,10 @@ export async function phaseAlign(sdk: BotSDK, name: string): Promise<void> {
     if (offset > 0) await sdk.waitForTicks(offset).catch(() => {});
 }
 
-const HOSTILE = /giant spider|^spider$|goblin|imp|bear|skeleton|zombie|scorpion|dark wizard|thief|highwayman|customer/i;
+// `goblin` covers the Hobgoblin spawns in the Tree Gnome Village dungeon; `bat` is there too
+// (giant bats by the key crate) and was missing until 2026-11-30, which let them chip a bot
+// down without `stayAlive` ever noticing.
+const HOSTILE = /giant spider|^spider$|goblin|imp|bear|skeleton|zombie|bat|scorpion|dark wizard|thief|highwayman|customer/i;
 // `raw ` is excluded on purpose: raw shrimps match a naive /shrimps/ test but cannot be
 // eaten, which made the bot report "food: 3" while starving to 1/10 HP (2026-11-28).
 const FOOD = /^(?!raw\b).*(bread|shrimps|meat|trout|salmon|tuna|cake|banana|stew)/i;

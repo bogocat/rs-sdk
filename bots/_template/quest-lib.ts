@@ -4,6 +4,7 @@ import type { BotActions } from '../../sdk/actions';
 import type { BotSDK } from '../../sdk/index';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs';
 import { dirname, join } from 'path';
+import { findRoute, type Tile } from '../../scripts/lib/route';
 
 // Quest runner library (docs/HERO-QUESTS.md step 1).
 //
@@ -522,6 +523,62 @@ export async function goTo(bot: BotActions, sdk: BotSDK, row: { x: number; z: nu
     }
     const r = await bot.walkTo(row.x, row.z, tolerance, { timeout: 120_000 });
     if (!r.success) throw new Error(`cannot reach (${row.x},${row.z}): ${r.message}`);
+}
+
+/**
+ * Walk a route computed offline from the server's collision map (issue #29).
+ *
+ * `walkTo` asks the client's pathfinder, which is right for a normal walk but gives up at a
+ * region boundary with "may be underground or on a different plane" — and it cannot route to a
+ * loc tile at all, because a loc's own tile is blocked. This goes the other way round: the whole
+ * route is planned from `sdk/collision-data.json` (the engine's own flags, direction-aware), the
+ * destination is resolved to a walkable approach tile, and each leg is walked with `walkTo`.
+ *
+ * Re-plans from where the player actually is after every leg, so a door that opened, a pushed
+ * player, or a leg that stopped short is not fatal — the remaining route is recomputed. Returns
+ * the tiles it actually reached.
+ */
+export async function walkRoute(
+    bot: BotActions,
+    sdk: BotSDK,
+    to: { x: number; z: number },
+    opts: { level?: number; radius?: number; preferDir?: readonly [number, number]; legs?: number; timeout?: number } = {},
+): Promise<{ ok: boolean; reached: { x: number; z: number }; waypoints: number; message?: string }> {
+    const at = here(sdk);
+    const level = opts.level ?? at.level;
+    const radius = opts.radius ?? 900;
+    const maxLegs = opts.legs ?? 40;
+    let waypointsSeen = 0;
+
+    for (let leg = 0; leg < maxLegs; leg++) {
+        const from = here(sdk);
+        const route = findRoute(
+            { x: from.x, z: from.z, level },
+            { x: to.x, z: to.z, level },
+            { radius, preferDir: opts.preferDir },
+        );
+        if (!route.ok || !route.target) {
+            return { ok: false, reached: from, waypoints: waypointsSeen, message: route.reason ?? 'no route' };
+        }
+        const remaining = route.waypoints.slice(1);
+        if (!remaining.length) {
+            return { ok: true, reached: from, waypoints: waypointsSeen };
+        }
+        waypointsSeen += remaining.length;
+        for (const wp of remaining) {
+            const r = await bot.walkTo(wp.x, wp.z, 1, { timeout: opts.timeout ?? 120_000 }).catch((e: Error) => ({ success: false, message: e.message }));
+            if (!r.success) {
+                console.log(`[walkRoute] leg to (${wp.x},${wp.z}) failed: ${(r as any).message} — re-planning`);
+                break;
+            }
+        }
+        const now = here(sdk);
+        const done = Math.max(Math.abs(now.x - to.x), Math.abs(now.z - to.z)) <= 3 ||
+            Math.max(Math.abs(now.x - route.target.x), Math.abs(now.z - route.target.z)) <= 1;
+        if (done) return { ok: true, reached: now, waypoints: waypointsSeen };
+    }
+    const now = here(sdk);
+    return { ok: false, reached: now, waypoints: waypointsSeen, message: `did not arrive after ${maxLegs} legs` };
 }
 
 /** Interact with the loc placed at `row`, by option text. Returns the action result's success. */

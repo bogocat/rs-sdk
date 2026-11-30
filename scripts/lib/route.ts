@@ -1,0 +1,354 @@
+// Offline routing over the server's own collision map — the instrument tile probing was missing.
+//
+// Why: `walkTo` asks the *client's* pathfinder, which is correct but opaque when it fails. A
+// session spent probing tiles around the Tree Gnome Village (see #29) produced "16 legs south,
+// every one stops at z~3412" and no explanation. The same question answered from
+// `sdk/collision-data.json` takes 150 ms and returns a fact instead of a dead end:
+//
+//   the hollowed rock sits in a region of 10,869 tiles that has no walkable adjacency to the
+//   open world at all. There is nothing to probe.
+//
+// The distinction that matters, and that `isTileWalkable` cannot express:
+//
+//   - a tile is *blocked* when a loc or floor flag stands on it (a hedge, a rock, a wall);
+//   - two walkable tiles are *disconnected* when a wall flag sits on the edge between them.
+//
+// `rsmod.canTravel(level, x, z, dx, dz, …)` is the direction-aware predicate — the same one the
+// engine uses — so BFS over it is the server's own notion of reachable. `isTileWalkable` alone
+// would happily route a bot through a hedge, which is exactly the mistake that cost a session.
+//
+// Two more things this gets right, both learned the hard way:
+//
+// 1. **A destination is usually a loc, and a loc's tile is blocked.** Asking to route to
+//    (2408,3417) — the hollowed rock, a 4x4 loc — returns nothing no matter how good the
+//    router is. So an unwalkable destination is resolved to the nearest walkable *approach*
+//    tile, and `forceapproach` (a client-side range check) means the approach has to be the
+//    right side, not merely the closest.
+//
+// 2. **The path is not the output; the corners are.** The client pathfinds each leg itself, so
+//    the useful product is a handful of waypoints a program can walk in order, plus a re-plan
+//    from wherever the player actually is after each leg.
+
+import * as rsmod from '../../server/vendor/rsmod-pathfinder';
+import { initPathfinding, isTileWalkable } from '../../sdk/pathfinding';
+
+export type Tile = { x: number; z: number; level: number };
+
+export type RegionInfo = {
+    level: number;
+    size: number;
+    bbox: { minX: number; maxX: number; minZ: number; maxZ: number };
+    /** True when BFS hit the search bound instead of a wall — the size is then a floor, not a fact. */
+    bounded: boolean;
+};
+
+export type RouteResult = {
+    ok: boolean;
+    from: Tile;
+    /** The destination asked for. */
+    to: Tile;
+    /** The tile actually routed to (differs from `to` when it was blocked and an approach was used). */
+    target: Tile | null;
+    adjusted: boolean;
+    /** Tiles walked, 0 when there is no route. */
+    tiles: number;
+    /** Turn points: source, every change of direction, target. */
+    waypoints: Tile[];
+    /** Every tile of the path, in order. */
+    path: Tile[];
+    /** Reachable-region summary. Populated on failure, or on success with `explain`. */
+    region?: RegionInfo;
+    reason?: string;
+};
+
+export type RouteOptions = {
+    /** BFS bound, in tiles, from the source. */
+    radius?: number;
+    /**
+     * How far to search for a walkable approach tile when the destination is blocked.
+     * 0 disables approach resolution (route exactly to `to`).
+     */
+    approachRadius?: number;
+    /** Compute the reachable-region summary even when the route succeeds. */
+    explain?: boolean;
+    /**
+     * Preferred side to approach a blocked destination from, as a unit direction — the client
+     * enforces `forceapproach` on the loc's config (`gnome_caveentrance` is `forceapproach=west`),
+     * so the nearest walkable tile is not necessarily one you can interact from. Candidates in
+     * this half-plane are tried first, then the rest as a fallback.
+     */
+    preferDir?: readonly [number, number];
+};
+
+const DIRS: ReadonlyArray<readonly [number, number]> = [
+    [0, -1], [1, 0], [0, 1], [-1, 0],
+    [1, -1], [1, 1], [-1, 1], [-1, -1],
+];
+
+let ready = false;
+
+/**
+ * Initialise the collision snapshot. `initPathfinding` logs its load stats to stdout, which
+ * would corrupt `--json` output, so the line is captured and re-emitted on stderr.
+ */
+export function ensureCollision(): void {
+    if (ready) return;
+    const original = console.log;
+    console.log = (...args: unknown[]) => console.error(...args);
+    try {
+        initPathfinding();
+    } finally {
+        console.log = original;
+    }
+    ready = true;
+}
+
+export function walkable(level: number, x: number, z: number): boolean {
+    ensureCollision();
+    return isTileWalkable(level, x, z);
+}
+
+/** Can the player step from (x,z) by (dx,dz)? Direction-aware: respects wall flags between tiles. */
+export function canStep(level: number, x: number, z: number, dx: number, dz: number): boolean {
+    ensureCollision();
+    return rsmod.canTravel(level, x, z, dx, dz, 1, 0, rsmod.CollisionType.NORMAL);
+}
+
+/** The eight neighbours of a tile that the player could step onto. */
+export function neighbours(level: number, x: number, z: number): Tile[] {
+    const out: Tile[] = [];
+    for (const [dx, dz] of DIRS) {
+        if (canStep(level, x, z, dx, dz)) out.push({ x: x + dx, z: z + dz, level });
+    }
+    return out;
+}
+
+/**
+ * Walkable tiles near `(x,z)`, nearest first — the candidate approaches for a blocked
+ * destination. Ring order is Chebyshev distance, so `[0]` is the closest one.
+ */
+export function approachCandidates(
+    level: number, x: number, z: number, maxRadius: number,
+): Tile[] {
+    ensureCollision();
+    if (walkable(level, x, z)) return [{ x, z, level }];
+    const out: Tile[] = [];
+    for (let r = 1; r <= maxRadius; r++) {
+        for (let dx = -r; dx <= r; dx++) {
+            for (let dz = -r; dz <= r; dz++) {
+                // Ring only: at least one coordinate on the boundary.
+                if (Math.max(Math.abs(dx), Math.abs(dz)) !== r) continue;
+                const nx = x + dx, nz = z + dz;
+                if (walkable(level, nx, nz)) out.push({ x: nx, z: nz, level });
+            }
+        }
+        if (out.length) return out;
+    }
+    return out;
+}
+
+/**
+ * Sort approach candidates so the ones on the preferred side come first, preserving ring order
+ * within each group. Without a preference this is the identity.
+ */
+function orderedByPreference(
+    candidates: Tile[], to: Tile, preferDir?: readonly [number, number],
+): Tile[] {
+    if (!preferDir) return candidates;
+    const [px, pz] = preferDir;
+    const onPreferredSide = (t: Tile) => {
+        const dx = Math.sign(t.x - to.x);
+        const dz = Math.sign(t.z - to.z);
+        // A tile is on the preferred side when its offset is aligned with the preference.
+        return (px === 0 || dx === px) && (pz === 0 || dz === pz) && (dx !== 0 || dz !== 0);
+    };
+    return [...candidates.filter(onPreferredSide), ...candidates.filter(t => !onPreferredSide(t))];
+}
+
+function key(x: number, z: number): string {
+    return `${x},${z}`;
+}
+
+/**
+ * BFS the whole reachable region from a tile — used to explain failures and to find the
+ * frontier where a sealed area meets the world.
+ */
+export function reachableRegion(level: number, x: number, z: number, radius: number): RegionInfo & { tiles: Set<string> } {
+    ensureCollision();
+    const start = key(x, z);
+    const seen = new Set<string>([start]);
+    let frontier: Array<readonly [number, number]> = [[x, z]];
+    let minX = x, maxX = x, minZ = z, maxZ = z;
+    let bounded = false;
+    while (frontier.length) {
+        const next: Array<readonly [number, number]> = [];
+        for (const [cx, cz] of frontier) {
+            for (const [dx, dz] of DIRS) {
+                const nx = cx + dx, nz = cz + dz;
+                if (Math.abs(nx - x) > radius || Math.abs(nz - z) > radius) { bounded = true; continue; }
+                const k = key(nx, nz);
+                if (seen.has(k)) continue;
+                if (!rsmod.canTravel(level, cx, cz, dx, dz, 1, 0, rsmod.CollisionType.NORMAL)) continue;
+                seen.add(k);
+                next.push([nx, nz]);
+                if (nx < minX) minX = nx;
+                if (nx > maxX) maxX = nx;
+                if (nz < minZ) minZ = nz;
+                if (nz > maxZ) maxZ = nz;
+            }
+        }
+        frontier = next;
+    }
+    return { level, size: seen.size, bbox: { minX, maxX, minZ, maxZ }, bounded, tiles: seen };
+}
+
+type Bfs = {
+    path: Array<readonly [number, number]> | null;
+    end: readonly [number, number] | null;
+    visited: number;
+    bounded: boolean;
+    nearest: { x: number; z: number; d: number } | null;
+};
+
+/** Single-source BFS to one target, tracking the closest-visited tile to the target on failure. */
+function bfs(
+    level: number, sx: number, sz: number, tx: number, tz: number, radius: number,
+): Bfs {
+    ensureCollision();
+    const start = key(sx, sz);
+    const prev = new Map<string, string | null>([[start, null]]);
+    const dist = new Map<string, number>([[start, 0]]);
+    let frontier: Array<readonly [number, number]> = [[sx, sz]];
+    let bounded = false;
+    let nearest: { x: number; z: number; d: number } | null = null;
+    const cheb = (x: number, z: number) => Math.max(Math.abs(x - tx), Math.abs(z - tz));
+
+    if (sx === tx && sz === tz) {
+        return { path: [[sx, sz]], end: [sx, sz], visited: 1, bounded: false, nearest: { x: tx, z: tz, d: 0 } };
+    }
+
+    while (frontier.length) {
+        const next: Array<readonly [number, number]> = [];
+        for (const [cx, cz] of frontier) {
+            for (const [dx, dz] of DIRS) {
+                const nx = cx + dx, nz = cz + dz;
+                if (Math.abs(nx - sx) > radius || Math.abs(nz - sz) > radius) { bounded = true; continue; }
+                const k = key(nx, nz);
+                if (prev.has(k)) continue;
+                if (!rsmod.canTravel(level, cx, cz, dx, dz, 1, 0, rsmod.CollisionType.NORMAL)) continue;
+                prev.set(k, key(cx, cz));
+                dist.set(k, dist.get(key(cx, cz))! + 1);
+                if (nx === tx && nz === tz) {
+                    const path: Array<readonly [number, number]> = [];
+                    let cursor: string | null = k;
+                    while (cursor) {
+                        const [px, pz] = cursor.split(',').map(Number) as [number, number];
+                        path.push([px, pz]);
+                        cursor = prev.get(cursor) ?? null;
+                    }
+                    path.reverse();
+                    return { path, end: [tx, tz], visited: dist.size, bounded, nearest: { x: tx, z: tz, d: 0 } };
+                }
+                const d = cheb(nx, nz);
+                if (!nearest || d < nearest.d) nearest = { x: nx, z: nz, d };
+                next.push([nx, nz]);
+            }
+        }
+        frontier = next;
+    }
+    return { path: null, end: null, visited: dist.size, bounded, nearest };
+}
+
+/**
+ * Compress a per-tile path into the handful of waypoints a program should walk.
+ *
+ * Turn points alone are not enough: BFS breaks ties arbitrarily, so an open run of 40 tiles can
+ * arrive as 40 alternating diagonal/straight steps and turn-point compression keeps nearly all
+ * of them (320 waypoints for a Lumbridge-to-Khazard walk). The useful compression is the
+ * engine's own line-of-walk test — from waypoint *i*, jump to the furthest later tile that can
+ * still be walked to in a straight line, then repeat. That is the same primitive the client uses
+ * to decide whether it can move without pathfinding, so a smoothed leg is always walkable.
+ */
+export function toWaypoints(path: Tile[], level: number): Tile[] {
+    if (path.length <= 2) return path;
+    const smooth = (i: number): number => {
+        for (let j = path.length - 1; j > i + 1; j--) {
+            if (rsmod.hasLineOfWalk(level, path[i]!.x, path[i]!.z, path[j]!.x, path[j]!.z, 1, 1, 1, 1, 0)) {
+                return j;
+            }
+        }
+        return i + 1;
+    };
+    const out: Tile[] = [path[0]!];
+    let i = 0;
+    while (i < path.length - 1) {
+        i = smooth(i);
+        out.push(path[i]!);
+    }
+    return out;
+}
+
+/**
+ * Route from `from` to `to`.
+ *
+ * If `to` is blocked (a loc, a wall tile) it is resolved to the nearest walkable approach tile
+ * within `approachRadius`, nearest first; each candidate is tried until one is actually
+ * reachable, because "closest to the loc" and "reachable from here" are different questions and
+ * the rock behind a hedge is the case where they disagree.
+ */
+export function findRoute(from: Tile, to: Tile, options: RouteOptions = {}): RouteResult {
+    ensureCollision();
+    const radius = options.radius ?? 800;
+    const approachRadius = options.approachRadius ?? 4;
+    const level = from.level;
+
+    const searched = bfs(level, from.x, from.z, to.x, to.z, radius);
+
+    const finish = (tile: Tile, search: Bfs, adjusted: boolean): RouteResult => {
+        const path = search.path!.map(([px, pz]) => ({ x: px, z: pz, level }));
+        const result: RouteResult = {
+            ok: true,
+            from, to,
+            target: tile,
+            adjusted,
+            tiles: search.path!.length - 1,
+            path,
+            waypoints: toWaypoints(path, level),
+        };
+        if (options.explain) {
+            const region = reachableRegion(level, from.x, from.z, radius);
+            result.region = { level, size: region.size, bbox: region.bbox, bounded: region.bounded };
+        }
+        return result;
+    };
+
+    if (searched.path) return finish(to, searched, false);
+
+    if (approachRadius > 0) {
+        for (const candidate of orderedByPreference(
+            approachCandidates(level, to.x, to.z, approachRadius), to, options.preferDir,
+        )) {
+            if (candidate.x === from.x && candidate.z === from.z) continue;
+            const attempt = bfs(level, from.x, from.z, candidate.x, candidate.z, radius);
+            if (attempt.path) return finish(candidate, attempt, true);
+        }
+    }
+
+    const region = reachableRegion(level, from.x, from.z, radius);
+    const reason = !walkable(level, to.x, to.z)
+        ? `destination (${to.x},${to.z}) is blocked and no approach tile within ${approachRadius} is reachable`
+        : `no walkable route from (${from.x},${from.z}) to (${to.x},${to.z})`;
+    return {
+        ok: false,
+        from, to,
+        target: null,
+        adjusted: false,
+        tiles: 0,
+        path: [],
+        waypoints: [],
+        region: { level, size: region.size, bbox: region.bbox, bounded: region.bounded },
+        reason: searched.nearest
+            ? `${reason}; closest reachable tile is (${searched.nearest.x},${searched.nearest.z}), ${searched.nearest.d} tiles away`
+            : reason,
+    };
+}

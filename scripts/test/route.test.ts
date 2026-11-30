@@ -1,0 +1,137 @@
+// Routing over the server's collision map (issue #29).
+//
+// These are facts about the shipped collision snapshot, verified against the local world's own
+// `/api/exportCollision` (the two agree on every tile except six on level 3), not judgements:
+//
+//   - a wall flag between two *walkable* tiles is a real disconnect (`canTravel` says no even
+//     though both tiles are open) — the distinction `isTileWalkable` cannot express;
+//   - a loc's own tile is blocked, so a route to a loc has to resolve an approach tile;
+//   - the Tree Gnome Village interior has no walkable adjacency to the mainland at all, which is
+//     why a session of tile probing found nothing: there was nothing to find by walking.
+
+import { describe, expect, test } from 'bun:test';
+
+import { approachCandidates, canStep, findRoute, reachableRegion, toWaypoints, walkable } from '../lib/route';
+
+const LUMBRIDGE = { x: 3222, z: 3218, level: 0 };
+
+describe('collision primitives', () => {
+    test('open ground in Lumbridge is walkable in every direction', () => {
+        expect(walkable(0, LUMBRIDGE.x, LUMBRIDGE.z)).toBe(true);
+        expect(canStep(0, LUMBRIDGE.x, LUMBRIDGE.z, 0, 1)).toBe(true);
+    });
+
+    test('the gnome hedge is a wall flag between two walkable tiles, not a blocked tile', () => {
+        // (2407,3411) and (2407,3412) are both open; the step between them is not.
+        expect(walkable(0, 2407, 3411)).toBe(true);
+        expect(walkable(0, 2407, 3412)).toBe(true);
+        expect(canStep(0, 2407, 3411, 0, 1)).toBe(false);
+        expect(canStep(0, 2407, 3412, 0, -1)).toBe(false);
+    });
+});
+
+describe('approach resolution', () => {
+    test('a blocked tile resolves to walkable neighbours', () => {
+        // The hollowed rock is a 4x4 loc at (2408,3417); `forceapproach=west`, so its west
+        // approach is (2407,3417) — walkable, but in a different region (see below).
+        expect(walkable(0, 2408, 3417)).toBe(false);
+        const candidates = approachCandidates(0, 2408, 3417, 4);
+        expect(candidates.length).toBeGreaterThan(0);
+        expect(candidates).toContainEqual({ x: 2407, z: 3417, level: 0 });
+        for (const c of candidates) expect(walkable(0, c.x, c.z)).toBe(true);
+        // Ring order: nothing further than the first ring, because the first ring had candidates.
+        for (const c of candidates) expect(Math.max(Math.abs(c.x - 2408), Math.abs(c.z - 3417))).toBe(1);
+    });
+
+    test('a preferred approach side is honoured when the loc demands one', () => {
+        const route = findRoute(
+            LUMBRIDGE,
+            { x: 2533, z: 3155, level: 0 },
+            { radius: 900, preferDir: [-1, 0] },
+        );
+        expect(route.ok).toBe(true);
+        expect(route.target!.x).toBe(2532);
+        expect(route.target!.z).toBe(3155);
+    });
+
+    test('a walkable tile is its own approach and is not searched further', () => {
+        expect(approachCandidates(0, LUMBRIDGE.x, LUMBRIDGE.z, 4)).toEqual([LUMBRIDGE]);
+    });
+});
+
+describe('routes that exist', () => {
+    test('Lumbridge to the Waterfall tombstone: reachable, and the tombstone is approached next to it', () => {
+        const route = findRoute(LUMBRIDGE, { x: 2558, z: 3444, level: 0 }, { radius: 900 });
+        expect(route.ok).toBe(true);
+        expect(route.adjusted).toBe(true);
+        expect(route.target).not.toBeNull();
+        expect(route.tiles).toBeGreaterThan(800);
+        expect(route.waypoints[0]).toEqual(LUMBRIDGE);
+        expect(route.waypoints[route.waypoints.length - 1]).toEqual(route.target!);
+    });
+
+    test('waypoints are a monotone subsequence of the path, ends included', () => {
+        const route = findRoute(LUMBRIDGE, { x: 3091, z: 3243, level: 0 }, { radius: 400 });
+        expect(route.ok).toBe(true);
+        const path = route.path.map(p => `${p.x},${p.z}`);
+        let cursor = -1;
+        for (const wp of route.waypoints) {
+            const at = path.indexOf(`${wp.x},${wp.z}`, cursor + 1);
+            expect(at).toBeGreaterThan(cursor);
+            cursor = at;
+        }
+        expect(cursor).toBe(path.length - 1);
+        expect(route.waypoints.length).toBeLessThan(route.path.length);
+    });
+
+    test('smoothing collapses a cleared straight run, and never fewer than its two ends', () => {
+        // The field at z=3200 has trees in it, so the line-of-walk test keeps a few breakpoints;
+        // the contract is "far fewer waypoints than tiles, ends preserved".
+        const straight = Array.from({ length: 40 }, (_, i) => ({ x: 3200 + i, z: 3200, level: 0 }));
+        const waypoints = toWaypoints(straight, 0);
+        expect(waypoints[0]).toEqual(straight[0]!);
+        expect(waypoints[waypoints.length - 1]).toEqual(straight[straight.length - 1]!);
+        expect(waypoints.length).toBeLessThan(straight.length / 4);
+    });
+});
+
+describe('routes that do not exist, and why', () => {
+    test('the Tree Gnome Village interior is sealed from the open world', () => {
+        // The hollowed rock (the cave to Golrie's chamber in the wiki's reading) is inside the
+        // village. From Lumbridge there is no route at any approach.
+        const route = findRoute(LUMBRIDGE, { x: 2408, z: 3417, level: 0 }, { radius: 900 });
+        expect(route.ok).toBe(false);
+        expect(route.reason).toContain('no approach tile');
+        // The mainland region is huge; the village is a hole in it, so the sizes differ by 20x.
+        expect(route.region!.size).toBeGreaterThan(100_000);
+    });
+
+    test('the village region and the mainland region share no tile', () => {
+        const mainland = reachableRegion(0, LUMBRIDGE.x, LUMBRIDGE.z, 900);
+        const village = reachableRegion(0, 2407, 3417, 300);
+        expect(village.size).toBeLessThan(20_000);
+        let shared = 0;
+        for (const tile of village.tiles) if (mainland.tiles.has(tile)) shared++;
+        expect(shared).toBe(0);
+    });
+
+    test('the rope crossing is across the river: unreachable, which is why the rope is thrown', () => {
+        const route = findRoute(LUMBRIDGE, { x: 2512, z: 3468, level: 0 }, { radius: 900 });
+        expect(route.ok).toBe(false);
+    });
+
+    test('the way into Golrie is a ladder, not a walk: (2533,3155) is reachable on the surface', () => {
+        // `ladder_cellar#1754` Climb-down at (2533,3155) lands at (2533,9555), which is 35 tiles
+        // from Golrie (2515,9575). The surface half is a normal walk from Lumbridge.
+        const surface = findRoute(LUMBRIDGE, { x: 2533, z: 3155, level: 0 }, { radius: 900 });
+        expect(surface.ok).toBe(true);
+        // And the two halves are different regions, i.e. the ladder is the only connection.
+        const dungeon = findRoute(
+            { x: 2533, z: 9554, level: 0 },
+            { x: 2515, z: 9575, level: 0 },
+            { radius: 120 },
+        );
+        expect(dungeon.ok).toBe(true);
+        expect(dungeon.tiles).toBeLessThan(60);
+    });
+});

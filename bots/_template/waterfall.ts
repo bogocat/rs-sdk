@@ -1,6 +1,6 @@
 // Waterfall Quest, instrumented stage by stage (issue #15).
 //
-//   STAGE=start|island|book|golrie bash scripts/batch.sh <bot> waterfall.ts
+//   STAGE=start|raft|readbook|golrie|escape bash scripts/batch.sh <bot> waterfall.ts
 //
 // The repo's rule is instrument before you program: this runs one stage, prints what the world
 // actually contains at each step (position, nearby locs, journal), and stops. Once a stage is
@@ -10,12 +10,25 @@
 //   1 start   Almera (2522,3498), p_choice2 option 2
 //   2 island  be inside zone 0_39_54 (14,20)-(18,25) = x 2510-2514, z 3476-3481, talk Hudon
 //   3 book    Search the bookcase at (2520,3426) L1, then read Book on Baxtorian
-//   pebble    Golrie's crate (2548,9565) -> large key -> gate (2515,9575) -> Golrie -> pebble
+//   pebble    STAGE=golrie: cellar ladder (2533,3155) Climb-down -> crate (2548,9565) large key
+//             -> gate (2515,9575) -> Golrie (2515,9581) -> Glarial's pebble
 
 declare const process: { env: Record<string, string | undefined> };
 
 import { runScript } from '../../sdk/runner';
-import { placed } from './quest-lib';
+import { findRoute } from '../../scripts/lib/route';
+import { eatUp, stayAlive, survey } from './survival';
+import {
+    climb,
+    hasItem,
+    liveLocAt,
+    placed,
+    recentMessages,
+    talkThrough,
+    useLoc,
+    waitForNpc,
+    walkRoute,
+} from './quest-lib';
 
 const STAGE = process.env.STAGE ?? 'start';
 const ALMERA = { x: 2522, z: 3498 };
@@ -135,9 +148,14 @@ await runScript(async ({ bot, sdk }) => {
     }
 
     if (STAGE === 'raft' || STAGE === 'prep') {
+        // The rope is best-effort and only needed for the *old* crossing route (rope on the
+        // rock, then on the dead tree). It is NOT needed to advance the quest: the raft is a
+        // one-way teleport that force-runs the Hudon dialogue, and the way off the island is
+        // the crossing rock's "Swim to" (fail coord = mainland, 8 damage). Blocking on a rope
+        // that costs 25 gp a bot may not have stopped this stage dead on 2026-11-30.
         const got = await ensureRope();
-        console.log('[wf] rope ready: ' + got);
-        if (STAGE === 'prep' || !got) {
+        console.log('[wf] rope ready: ' + got + (got ? '' : ' (continuing without one)'));
+        if (STAGE === 'prep') {
             dump(sdk, 'prep-done');
             const out = await sdk.sendClickComponent(2458);
             console.log('[wf] logout: ' + JSON.stringify(out));
@@ -196,130 +214,155 @@ await runScript(async ({ bot, sdk }) => {
     }
 
     if (STAGE === 'gnome') {
-        // Steps 6-8: the pebble comes from Golrie, who is in Sygil's cave (the gnome village
-        // cave), NOT behind the waterfall. Entrance: `gnome_caveentrance#194` "Hollowed rock" at
-        // (2408,3417) `Enter` — which is exactly where the basement coordinates predict
-        // (`gnome_caveladder` at (2409,9818) minus the 6400 basement offset).
-        const ENTRANCE = { x: 2408, z: 3417 };
-        // `walkTo` cannot path across floors: a bot upstairs in Hadley's house reports
-        // "destination unreachable ... may be underground or on a different plane". Climb down.
-        for (let i = 0; i < 3 && (pos(sdk)?.level ?? 0) > 0; i++) {
-            const stairs = sdk.findNearbyLoc(/stairs|staircase|ladder/i);
+        // Steps 6-8, CORRECTED (2026-11-30.4). The hollowed rock `gnome_caveentrance#194` (2408,3417)
+        // is NOT how you reach Golrie: it is inside the Tree Gnome Village hedge maze, and the
+        // maze's interior has **no walkable adjacency to the open world at all** (10,869-tile
+        // sealed region, verified tile-by-tile against the live server's own /api/exportCollision
+        // — the bundled snapshot and the local world differ on six tiles, none of them here).
+        //
+        // That is what three sessions of probe tiles were actually telling us: there was nothing
+        // to find by walking. `scripts/route.ts` answers the same question in 150 ms. The real
+        // entrance to Golrie's chamber is a plain cellar ladder outside the village; see
+        // STAGE=golrie and docs/HERO-QUESTS.md.
+        const route = findRoute(
+            { x: pos(sdk)!.x, z: pos(sdk)!.z, level: pos(sdk)!.level },
+            { x: 2408, z: 3417, level: 0 },
+            { radius: 900, preferDir: [-1, 0], explain: true },
+        );
+        console.log('[wf] rock route: ' + JSON.stringify({
+            ok: route.ok,
+            reason: route.reason,
+            region: route.region && { size: route.region.size, bbox: route.region.bbox },
+        }));
+        console.log('[wf] the rock is sealed inside the village: run STAGE=golrie instead');
+        dump(sdk, 'gnome-verdict');
+    }
+
+    if (STAGE === 'golrie') {
+        // Steps 6-8: Glarial's pebble comes from Golrie (2515,9581), locked behind a gate
+        // (2515,9575) with the key in a crate (2548,9565). The way in is the cellar ladder
+        // `ladder_cellar#1754` at (2533,3155): `Climb-down` moves +6400 in z (`ladders.rs2:83-85`)
+        // to (2533,9555) — 35 tiles from Golrie, and 0 tiles from a hobgoblin spawn.
+        //
+        // The chamber is a real combat dungeon: 9 hobgoblins around the ladder and the gate, plus
+        // zombies and giant bats by the crate (`bun scripts/world-index.ts '.*' --type npc
+        // --near 2520,9570 --radius 45`). A 23-HP account with no food died on the first attempt
+        // (2026-11-30), so this program refuses to start without food and keeps `stayAlive` in
+        // the loop between objective steps.
+        //
+        // Requirement: %waterfall_quest >= opened_book (stage 3), or the crate answers "You find
+        // nothing of interest" (`quest_waterfall.rs2:315-330`); reading it is STAGE=readbook.
+        const LADDER = { x: 2533, z: 3155 };
+        const CRATE = { x: 2548, z: 9565 };
+        const GATE = { x: 2515, z: 9575 };
+        const GOLRIE_AT = { x: 2515, z: 9581 };
+        // The crate's reward is `golrie_key_waterfall_quest`, whose *display name is "A key"*
+        // (`quest_waterfall/configs/*.obj:17`), not "large key" — only the message says "large".
+        // A `/large key/i` test never matched, so the loop re-searched the crate for 12 rounds
+        // while the hobgoblins ate the account (w06, 2026-11-30). Match what the pack calls it.
+        const KEY = /^a key$|large key/i;
+
+        if (!sdk.getState()?.inGame) throw new Error('not in game');
+        const startedAt = { lifeId: sdk.getState()?.player?.lifeId, hp: sdk.getState()?.player?.hp };
+        const died = () => {
+            const p = sdk.getState()?.player;
+            return !p || p.isDead || (startedAt.lifeId !== undefined && p.lifeId !== undefined && p.lifeId !== startedAt.lifeId);
+        };
+        const log = (msg: string) => console.log(`[wf] ${msg}`);
+
+        const start = survey(sdk);
+        console.log(`[wf] start hp ${start.hp}/${start.maxHp} food ${start.food} pos ${JSON.stringify(pos(sdk))}`);
+        if (start.food < 1) {
+            throw new Error(`no cooked food for the hobgoblin chamber (hp ${start.hp}/${start.maxHp}); fish+cook or buy first`);
+        }
+        // This is a smash-and-grab, not a fight: 9 hobgoblins (level 28) and zombies live here and
+        // a 34-HP account loses that trade. Eat, keep moving, and only swing back below 40% HP.
+        const FIGHT_BELOW = Number(process.env.WF_FIGHT_BELOW ?? 0.4);
+
+        // 1. get underground. Routing is per-plane (`findRoute` takes a level), so an upstairs
+        // start would plan a route to the ladder on the floor above it and fail.
+        for (let down = 0; down < 3 && (pos(sdk)?.level ?? 0) > 0; down++) {
+            const stairs = sdk.findNearbyLoc(/stairs|staircase|ladder/i, { reachable: true });
             if (!stairs) break;
             const opt = (stairs.optionsWithIndex ?? []).find((o: any) => /climb-down/i.test(o.text))?.opIndex ?? 1;
-            const down = await sdk.sendInteractLoc(stairs.x, stairs.z, (stairs as any).id, opt).catch(() => null);
-            console.log('[wf] climb down: ' + JSON.stringify({ loc: stairs.name, ok: (down as any)?.success }));
-            await sdk.waitForTicks(5).catch(() => null);
-        }
-        if (Math.abs((pos(sdk)?.z ?? 0) - 9570) > 500) {
-            const walk = await bot.walkTo(ENTRANCE.x, ENTRANCE.z, 2, { timeout: 240_000 });
-            console.log('[wf] walk to cave: ' + JSON.stringify({ ok: walk.success, msg: walk.message }));
-            // The rock sits behind the village's hedge maze: a direct walk from the north stops
-            // ~6 tiles short because it is in a different free region. Try approaching it from
-            // other sides by walking around the hedge block, and take the first route that makes
-            // the rock actually reachable.
-            // Scan the reachable band for an opening: from the north corridor, try walking
-            // straight south at every x, and stop at the first one that gets past z=3414.
-            let through: { x: number; z: number } | null = null;
-            for (let x = 2396; x <= 2426 && !through; x += 2) {
-                const w = await bot.walkTo(x, 3422, 0, { timeout: 25_000 }).catch(() => null);
-                const now = pos(sdk);
-                const passed = !!w?.success && (now?.z ?? 0) >= 3415;
-                console.log(`[wf] south at x=${x}: ` + JSON.stringify({ ok: !!w?.success, pos: now }));
-                if (passed) through = { x, z: now!.z };
-            }
-            console.log('[wf] opening: ' + JSON.stringify(through));
-            const ROUTES: Array<Array<{ x: number; z: number }>> = [
-                [{ x: 2408, z: 3440 }, { x: 2408, z: 3430 }],
-                [{ x: 2432, z: 3411 }, { x: 2432, z: 3430 }, { x: 2420, z: 3430 }],
-                [{ x: 2385, z: 3411 }, { x: 2385, z: 3430 }, { x: 2400, z: 3430 }],
-            ];
-            for (const route of ROUTES) {
-                let ok = true;
-                for (const leg of route) {
-                    const w = await bot.walkTo(leg.x, leg.z, 0, { timeout: 45_000 }).catch(() => null);
-                    if (!w?.success) {
-                        ok = false;
-                        break;
-                    }
-                }
-                const now = pos(sdk);
-                console.log(`[wf] route via ${route.map(l => `${l.x},${l.z}`).join(' -> ')}: ` + JSON.stringify({ ok, pos: now }));
-                if (!ok) continue;
-                const direct = await bot.walkTo(ENTRANCE.x, ENTRANCE.z, 0, { timeout: 45_000 }).catch(() => null);
-                console.log('[wf] direct to rock from there: ' + JSON.stringify({ ok: !!direct?.success, msg: direct?.message }));
-                if (direct?.success) break;
-            }
-            // Try approach tiles around it and take the first that is actually reachable.
-            const approaches = [
-                { x: ENTRANCE.x, z: ENTRANCE.z - 1 },
-                { x: ENTRANCE.x + 1, z: ENTRANCE.z },
-                { x: ENTRANCE.x - 1, z: ENTRANCE.z },
-                { x: ENTRANCE.x, z: ENTRANCE.z + 1 },
-                { x: ENTRANCE.x + 2, z: ENTRANCE.z + 2 },
-                { x: ENTRANCE.x - 2, z: ENTRANCE.z - 2 },
-            ];
-            let reached: { x: number; z: number } | null = null;
-            for (const at of approaches) {
-                const w = await bot.walkTo(at.x, at.z, 0, { timeout: 40_000 }).catch(() => null);
-                console.log(`[wf] approach ${at.x},${at.z}: ` + JSON.stringify({ ok: !!w?.success, pos: pos(sdk) }));
-                if (w?.success) {
-                    reached = at;
-                    break;
-                }
-            }
-            // `[oploc1,gnome_caveentrance]` is just `p_telejump(0_37_153_41_27)` -> (2409,9819),
-            // the cave. Nothing checks adjacency in the handler, so dispatch from where we stand
-            // rather than insisting on an approach tile the hedge maze will not give us.
-            const res = await sdk
-                .sendInteractLoc(ENTRANCE.x, ENTRANCE.z, 194, 1)
-                .catch((e: Error) => ({ success: false, message: String(e) }));
-            console.log('[wf] enter cave: ' + JSON.stringify(res));
-            await sdk.waitForTicks(12).catch(() => null);
-            dump(sdk, 'in-cave');
-        }
-
-        // Crates first (the large key), then the gate and Golrie.
-        let key = false;
-        for (let attempt = 0; attempt < 12 && !key; attempt++) {
-            const crate = sdk.findNearbyLoc(/^crate$/i, { reachable: true });
-            if (!crate) {
-                await bot.walkTo(2540, 9570, 8, { timeout: 40_000 }).catch(() => null);
-                continue;
-            }
-            const res = await sdk.sendInteractLoc(crate.x, crate.z, (crate as any).id, 1).catch((e: Error) => ({ success: false, message: String(e) }));
-            await sdk.waitForTicks(5).catch(() => null);
-            key = !!sdk.findInventoryItem(/key/i);
-            console.log(`[wf] crate ${crate.x},${crate.z}: ` + JSON.stringify({ res: res.success, key }));
-        }
-        dump(sdk, 'after-crates');
-
-        // Golrie's gate, then Golrie.
-        const gate = sdk.findNearbyLoc(/gate|door/i, { reachable: true });
-        if (gate) {
-            const opt = (gate.optionsWithIndex ?? []).find((o: any) => /open/i.test(o.text))?.opIndex ?? 1;
-            const opened = await sdk.sendInteractLoc(gate.x, gate.z, (gate as any).id, opt).catch((e: Error) => ({ success: false, message: String(e) }));
-            console.log('[wf] gate: ' + JSON.stringify(opened));
+            const res = await sdk.sendInteractLoc(stairs.x, stairs.z, (stairs as any).id, opt).catch(() => null);
+            console.log('[wf] climb down: ' + JSON.stringify({ loc: stairs.name, ok: (res as any)?.success, pos: pos(sdk) }));
             await sdk.waitForTicks(6).catch(() => null);
         }
-        const golrie = sdk.findNearbyNpc(/golrie/i);
-        if (golrie) {
-            const t = await bot.talkTo(golrie).catch((e: Error) => ({ success: false, message: e.message }));
-            console.log('[wf] golrie: ' + JSON.stringify(t));
-            for (let page = 0; page < 20; page++) {
-                const dlg = sdk.getDialog();
-                if (!dlg?.isOpen) break;
-                console.log('[wf] gdlg ' + JSON.stringify(dlg.options.map((o: any) => `${o.index}:${o.text.trim()}`)));
-                const pick = dlg.options.find((o: any) => /look|have a look|yes/i.test(o.text)) ?? dlg.options.find((o: any) => /continue|click here/i.test(o.text)) ?? dlg.options[0];
-                if (pick) await sdk.sendClickDialog(pick.index).catch(() => null);
-                await sdk.waitForTicks(4).catch(() => null);
-            }
-            await bot.closeInterface().catch(() => null);
-        } else {
-            console.log('[wf] golrie not in view');
+
+        if ((pos(sdk)?.z ?? 0) <= 6400) {
+            const walk = await walkRoute(bot, sdk, LADDER, { preferDir: [-1, 0] });
+            console.log('[wf] walk to cellar ladder: ' + JSON.stringify(walk));
+            dump(sdk, 'at-ladder');
+            const ladder = sdk.findNearbyLoc(/^ladder$/i, { reachable: true });
+            if (!ladder) throw new Error(`no ladder in view at (${pos(sdk)?.x},${pos(sdk)?.z})`);
+            const landing = await climb(bot, sdk, { ...ladder, name: ladder.name, debug: '', id: (ladder as any).id, ops: [], type: 'loc', level: 0, extra: 0 } as any, /climb-down/i);
+            console.log('[wf] climbed down: ' + JSON.stringify(landing));
+            // The landing tile is a hobgoblin spawn: move off it and top HP up.
+            await eatUp(bot, sdk, 0.8);
         }
+        dump(sdk, 'in-dungeon');
+
+        // 2. objective loop, survival first
+        for (let round = 1; round <= 24; round++) {
+            if (died()) throw new Error(`died in the chamber (started ${startedAt.hp}/${start.maxHp} HP, ${start.food} food)`);
+            if (hasItem(sdk, /pebble/i)) break;
+            const now = survey(sdk);
+            if (now.frac < FIGHT_BELOW) {
+                await stayAlive(bot, sdk, log);
+            } else {
+                await eatUp(bot, sdk, 0.6);
+            }
+
+            if (!hasItem(sdk, KEY)) {
+                // the key crate, straight ahead of the ladder
+                const walked = await walkRoute(bot, sdk, CRATE);
+                if (!walked.ok) console.log('[wf] crate walk: ' + JSON.stringify(walked));
+                const crate = placed('loc', /^crate$/i, CRATE, { radius: 3 });
+                const search = await useLoc(bot, sdk, crate, /search/i);
+                // The key arrives a tick after "and find a large key" (published state lags the
+                // action - the same trap that read an empty pack right after the bookcase).
+                for (let t = 0; t < 6 && !hasItem(sdk, /large key/i); t++) await sdk.waitForTicks(1);
+                console.log(`[wf] crate: ${JSON.stringify({ ok: search, key: hasItem(sdk, /large key/i), msgs: recentMessages(sdk, 3) })}`);
+                if (!hasItem(sdk, KEY)) {
+                    const msgs = recentMessages(sdk, 4).join(' | ');
+                    if (/nothing of interest/i.test(msgs)) {
+                        throw new Error('crate says "nothing of interest": %waterfall_quest is below opened_book — run STAGE=readbook first');
+                    }
+                }
+                continue;
+            }
+
+            // 3. the gate, then Golrie. Stand north of the gate and use the key on it:
+            // `[oplocu,golrie_gate_waterfall_quest]` opens the door and walks you through.
+            const gateWalk = await walkRoute(bot, sdk, { x: GATE.x, z: GATE.z - 1 });
+            if (!gateWalk.ok) console.log('[wf] gate walk: ' + JSON.stringify(gateWalk));
+            const key = sdk.findInventoryItem(KEY);
+            const gate = liveLocAt(sdk, GATE, /^door$/i) ?? sdk.findNearbyLoc(/door|gate/i, { reachable: true });
+            if (key && gate) {
+                const used = await bot.useItemOnLoc(key.name, gate).catch((e: Error) => ({ success: false, message: e.message }));
+                await sdk.waitForTicks(6).catch(() => null);
+                console.log('[wf] key on gate: ' + JSON.stringify({ ok: (used as any).success, pos: pos(sdk), msgs: recentMessages(sdk, 3) }));
+            }
+
+            // 4. Golrie - the dialogue walks through "have a look" and hands over the pebble
+            const golrie = sdk.findNearbyNpc(/golrie/i, { reachable: true }) ?? await waitForNpc(sdk, /golrie/i, 10);
+            if (!golrie) {
+                const walkedG = await walkRoute(bot, sdk, { x: GOLRIE_AT.x, z: GOLRIE_AT.z - 2 });
+                console.log('[wf] golrie not in view: ' + JSON.stringify({ walk: walkedG, msgs: recentMessages(sdk, 3) }));
+                continue;
+            }
+            const pages = await talkThrough(bot, sdk, /golrie/i, 24);
+            console.log('[wf] golrie: ' + JSON.stringify(pages));
+            for (let t = 0; t < 6 && !hasItem(sdk, /pebble/i); t++) await sdk.waitForTicks(1);
+        }
+
         dump(sdk, 'after-golrie');
-        console.log('[wf] pebble: ' + JSON.stringify({ has: !!sdk.findInventoryItem(/pebble/i) }));
+        const done = survey(sdk);
+        console.log('[wf] RESULT pebble=' + JSON.stringify(hasItem(sdk, /pebble/i)) +
+            ' key=' + JSON.stringify(hasItem(sdk, KEY)) +
+            ` hp ${done.hp}/${done.maxHp} food ${done.food}`);
+        if (!hasItem(sdk, /pebble/i)) throw new Error('no Glarial\'s pebble after the objective loop');
     }
 
     if (STAGE === 'escape') {

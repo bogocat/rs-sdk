@@ -150,10 +150,18 @@ await runScript(async ({ bot, sdk }) => {
         const toKitchen = await bot.walkTo(KITCHEN.x, KITCHEN.z, 4, { timeout: 60_000 });
         if (!toKitchen.success) throw new Error(`cannot reach the kitchen range: ${toKitchen.message}`);
 
-        let range = sdk.findNearbyLoc(/^range$/i, { reachable: true });
+        // `Cooking range [cooksquestrange#114]` at (3212,3215) is a range too — matching only
+        // /^range$/ missed it and sent every pass down the campfire path, which needs a
+        // tinderbox. A second plain range stands at (3230,3196), 8 tiles east of the castle.
+        const RANGE_LOC = /^(cooking )?range$/i;
+        let range = sdk.findNearbyLoc(RANGE_LOC, { reachable: true });
         if (!range) {
             await bot.walkTo(KITCHEN.x, KITCHEN.z, 1, { timeout: 30_000 }).catch(() => {});
-            range = sdk.findNearbyLoc(/^range$/i, { reachable: true });
+            range = sdk.findNearbyLoc(RANGE_LOC, { reachable: true });
+        }
+        if (!range) {
+            await bot.walkTo(3231, 3197, 2, { timeout: 60_000 }).catch(() => {});
+            range = sdk.findNearbyLoc(RANGE_LOC, { reachable: true });
         }
         // Fall back to our own campfire: the `[oplocu,_cooking_fire]` handler cooks fish on
         // a fire exactly like a range, and a fire needs only a log plus the tinderbox every

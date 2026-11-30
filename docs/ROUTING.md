@@ -1,0 +1,96 @@
+# Routing and reachability — `scripts/route.ts`
+
+Answer "can this be walked to, and if not why?" from the server's own collision map, before
+spending a session finding out. Written for issue #29 after three sessions of probing tiles around
+the Tree Gnome Village, where the answer turned out to be "the destination is in a sealed region;
+there is nothing to probe".
+
+```bash
+bun scripts/route.ts 3222 3218 2533 3155            # Lumbridge -> the cellar ladder
+bun scripts/route.ts 2407 3411 2408 3417 --frontier # what could get me in? (seam locs)
+bun scripts/route.ts 2533 9554 2515 9575 --path     # every tile, not just the corners
+bun scripts/route.ts <sx> <sz> <dx> <dz> --json     # waypoints for a program
+```
+
+Exit code is 0 when a route exists, 1 when it does not — so a shell pipeline can gate on it.
+
+| flag | what it does |
+| --- | --- |
+| `--radius N` | BFS bound in tiles from the source (default 800; a cross-map route needs 900+) |
+| `--approach N` | how far to look for a walkable approach tile (default 4) |
+| `--prefer N/E/S/W` | try approach tiles on this side first — the client enforces `forceapproach` |
+| `--level N` | plane (default 0; basements are `z > 6400` on level 0, not a different level) |
+| `--path` | print all tiles |
+| `--frontier` | on failure, list locs with movement ops standing on the sealed seam |
+| `--explain` | always print the reachable-region summary |
+| `--json` | `{ok, target, tiles, waypoints, region, reason}` |
+
+## The three things it expresses that nothing else did
+
+1. **Blocked tile vs disconnected tiles.** A tile is *blocked* when a loc or floor flag stands on
+   it. Two walkable tiles are *disconnected* when a wall flag sits on the edge between them — the
+   Tree Gnome Village hedge is exactly this: (2407,3411) and (2407,3412) are both open, and the
+   step between them is not. `isTileWalkable` cannot say that; `rsmod.canTravel(level, x, z, dx, dz,
+   …)` can, and it is the engine's own predicate, so BFS over it is the server's notion of reachable.
+2. **A destination is usually a loc, and a loc's tile is blocked.** Routing to (2408,3417) — the
+   4x4 hollowed rock — returns nothing no matter how good the router is. The tool resolves the
+   nearest walkable *approach* tile and reports it (`approach -> (2407,3417)  [interact from here]`).
+   Try several approaches: "closest to the loc" and "reachable from here" are different questions.
+3. **The waypoints, not the path.** The client paths each leg itself, so the useful product is a
+   handful of corners. BFS breaks ties arbitrarily and an open run of 40 tiles can arrive as 40
+   alternating diagonal steps (320 waypoints for Lumbridge → Khazard); the compression uses
+   `hasLineOfWalk` — jump to the furthest later tile that is reachable in a straight line — which
+   is the primitive the client itself uses to move without pathfinding. 1225 tiles → 137 waypoints.
+
+## Reading a failure
+
+```
+route (2407,3411) -> (2408,3417) level 0
+  destination is blocked (a loc or wall stands on the tile)
+  NO ROUTE: destination (2408,3417) is blocked and no approach tile within 4 is reachable;
+            closest reachable tile is (2407,3410), 7 tiles away
+  the region containing (2407,3411) has 98945 tiles (search bound reached — treat the size as a
+            floor), x 2365..2807 z 3011..3734
+```
+
+`search bound reached` matters: a region size measured with a small `--radius` is a floor, not a
+fact. The village result — 10,869 tiles, zero overlap with the mainland — was confirmed with the
+bound well outside the region in every direction.
+
+With `--frontier`, a failure also lists locs with movement ops (open/squeeze/climb/enter/swim) on
+the boundary. An empty list is a strong claim: **the entrance is not a walking route from here**,
+so look for a teleport or telejump handler in `server/content/scripts/**` instead. That is how the
+gnome "maze" resolved — no seam locs at all, and the way in is a cellar ladder 250 tiles south.
+
+## In a bot program
+
+```typescript
+import { walkRoute } from './quest-lib';
+
+const r = await walkRoute(bot, sdk, { x: 2533, z: 3155 }, { preferDir: [-1, 0] });
+// r = { ok, reached, waypoints, message? }
+```
+
+`walkRoute` plans the whole route offline, resolves the approach tile, walks each leg with
+`bot.walkTo`, and **re-plans from where the player actually is** after every failed leg — so an
+opened door, a pushed player or a short stop costs one re-plan instead of the session.
+
+## Where the data comes from, and how to know it is current
+
+`sdk/collision-data.json` (27 MB, tracked) is exported by the engine at `/api/exportCollision`;
+`sdk/fetch-collision-data.ts --force` refreshes it from the community server. A stale copy is the
+classic trap, so it is cheap to check any area you are about to reason about:
+
+```bash
+curl -s http://10.89.97.10:8888/api/exportCollision -o /tmp/collision-local.json
+# then diff the tiles you care about against sdk/collision-data.json
+```
+
+Last verified 2026-11-30: the community snapshot and the local world's export agree on every tile
+except six on level 3, so a routing conclusion holds for both worlds.
+
+## Tests
+
+`bun test scripts/test/route.test.ts` — the wall-flag distinction, approach resolution, a real
+long route, waypoint monotonicity, and the two negative results (the village is sealed, the rope
+crossing is across the river) that the quest work depends on.

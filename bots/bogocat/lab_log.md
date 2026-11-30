@@ -991,3 +991,58 @@ measured rate (39.1 xp/tick) beat fletching's.
 
 The interesting bit is not the levels; it is that nothing in the plan says "do thieving first".
 The order came from marginal-xp-per-level, measured rates, and the walk length.
+
+## 2026-11-30 (evening) — the gnome "maze" was a sealed region, and the pebble is in the cellar
+
+Three sessions went into walking the Tree Gnome Village hedge maze to reach the hollowed rock
+`gnome_caveentrance#194` (2408,3417). None of them could, and the reason is not a missing
+coordinate: **the village interior has no walkable adjacency to the open world at all.**
+
+`scripts/route.ts` (issue #29) answers it in 150 ms from the collision snapshot. The instrument
+that was missing is a direction-aware one: `isTileWalkable` says both (2407,3411) and (2407,3412)
+are open, and `rsmod.canTravel` says you cannot step between them — a wall flag on the *edge*, not
+a blocked tile. BFS over `canTravel` puts the village in a 10,869-tile region that shares **zero**
+tiles with the 381,474-tile mainland region, and the seam between them carries no loc with a
+movement op (one loc in total: a flax plant). Tile probing was never going to find a door in a wall
+that has no door.
+
+Not staleness either: I pulled the local world's own `/api/exportCollision` and diffed it against
+the bundled `sdk/collision-data.json` — 6 differing tiles, all on level 3, none near the village.
+
+**The actual entrance is a cellar ladder 250 tiles south.** `ladder_cellar#1754` at (2533,3155),
+`Climb-down` → `+6400` in z → (2533,9555), which is 35 tiles from Golrie (2515,9581). That is the
+wiki's "dungeon cave entrance" step, and it is reachable on foot from Lumbridge with no rope, no
+raft and no village.
+
+Measured end to end on `w06` (Waterfall Quest already at stage 3, since `w24` had read the book):
+
+| step | result |
+| --- | --- |
+| `walkRoute` to the ladder | 141 waypoints, arrived (2533,3156) |
+| `Climb-down` | L0 (2533,3156) → L0 (2533,9556) |
+| search the crate (2548,9565) | "and find a large key" — item is named **"A key"** |
+| key on gate (2515,9575) from the north | "The gate is locked." |
+| key on gate from one tile further out | "The key fits the gate / You open the gate and walk through" |
+| Golrie | dialogue, "You give Golrie the key.", **Glarial's pebble** |
+
+Three mistakes worth keeping:
+
+1. **The message and the item disagree.** The crate says "large key"; the obj config names it
+   `A key`. My `/large key/i` inventory test never matched, so the loop re-searched the crate for
+   twelve rounds while the hobgoblins killed a 34-HP account (w24's death, second attempt). Message
+   evidence and inventory evidence must be checked separately — the repo's own lesson, re-learned.
+2. **A gate has two sides.** One tile out it opened; standing on it answered "locked".
+3. **It is a combat dungeon.** Nine hobgoblins (28) ring the ladder and the gate, zombies and bats
+   ring the crate. A smash-and-grab that eats above 60% and only fights below 40% cost 18 HP;
+   standing there fighting cost w24 its life, its axe and its coins.
+
+Also fixed on the way: `food.ts` matched only `/^range$/`, so it missed the Lumbridge
+`Cooking range` and fell through to the campfire path that needs a tinderbox — an account with a
+net and no tinderbox could not make food at all. It now accepts `Cooking range` and falls back to
+the plain range at (3230,3196). Result: `w06` 0 → 4 cooked in one session (fishing is still flaky:
+"Server discarded the interaction" on 5 of 9 attempts, which is the in-flight-retry bug, not the
+spot).
+
+Waterfall is now at step 5/12: pebble in hand, next is the tombstone (2558,3444) — which needs an
+**empty pack** (`waterfall_can_enter_glarials_tomb`) — then the pillars. `bank.ts` is the tool for
+that, and `w06` carries an axe, a net, a book and a key.
