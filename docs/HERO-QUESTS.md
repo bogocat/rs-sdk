@@ -417,6 +417,58 @@ Two instrument notes: missing an item at the end of a session is not proof it ne
 coffin's urn showed up at the start of the next session — the published-state lag outlived the
 session boundary), and cooked-food detection is a whitelist that must include `anchovies`.
 
+### Waterfall Quest — COMPLETE on `w06`, 2026-11-30
+
+**Reward observed:** journal `complete`, **Attack 49 → 90, Strength 59 → 86** (`stat_advance(attack,
+137500)` + `(strength, 137500)` at `xpRate: 25` = 343,750 client xp in each), plus 2 diamonds, 2 gold
+bars, 40 mithril seeds and 3 quest points. One account, one afternoon: the whole chain from
+scratch (stages 1-5 earlier in the day, the puzzle room at the end).
+
+**The puzzle room is not a search.** `waterfall_pillars.rs2` sets one bit per *(pillar, rune type)*
+and the statue only opens at `getbit_range(%pillar_waterfall_quest, 1, 18) = 2^18 - 1`
+(`quest_waterfall.rs2:417`) — so **all 18 pairs**: six pillars × air, water and earth, 18 runes,
+not "3^6 = 729 states to brute-force". Re-placing a pair answers "You remember putting that type of
+rune there." and costs nothing, which makes the loop idempotent and safe to re-run.
+
+**The measured sequence** (`waterfall.ts STAGE=enter` then `STAGE=pillars`, `w06`):
+
+| step | evidence |
+| --- | --- |
+| raft (2509,3493) | → (2512,3481), inside zone 0_39_54_14_20..18_25 |
+| rope on the crossing rock (2512,3468) | **only from exactly 8 tiles south** — stand at (2512,3476); the raft lands 13 tiles out and the client answers "I can't reach that!" without ever reaching the handler |
+| rope on the dead tree (2512,3465) | → the ledge (2511,3463) |
+| ledge door (2511,3464) | with the amulet carried: "You walk through the door." → interior **(2575,9861)** |
+| crate `#1999` (2589,9888) | "and find a large key" (item is **A key**) |
+| key on door `#2002` (2568,9893), then `#2002` (2566,9901) | "You open the door and walk through" ×2 → the pillar room |
+| 18 rune placements on pillars `#2004` (2562/2569, 9910/9912/9914) | "You place the rune on the stand. / The rune stone disappears in a puff of smoke." |
+| amulet on Statue of Glarial `#2006` (2565,9916) | "The ground raises up before you!" → teleport (2603,9914), amulet consumed |
+| urn on Chalice of Eternity `#2014` (2603,9910) | "You carefully pour the ashes… as you remove the Treasure of Baxtorian" → journal `complete` |
+
+**Six traps, each one a session:**
+
+1. **The name is not the identity.** The reward item is `A key`, the crate message says "large key",
+   and the room holds 25 generic crates — `findNearbyLoc(/^crate$/)` picked one and answered the
+   *generic* handler's "You search the crate but find nothing." Dispatch by **coordinate + loc id**.
+2. **`recentMessages(n)` cannot judge an effect.** Reading the last two messages matches the
+   *previous* pillar's success text, so a silent no-op counts as placed — that is how one water
+   rune "landed" three runs in a row without being consumed. Use `messagesSince()` (a cursor) plus
+   the inventory delta.
+3. **A gate has two sides**, and so does a door: the first `baxtorian_door_2` is at z 9893 and
+   `[oploc1]` refuses below z 9895, so the key is mandatory there; the second (z 9901) opens with
+   the key from the north side. The key is not consumed.
+4. **Rope throws have a range.** The handler force-walks the player to 8 tiles south of the rock
+   itself, so a dispatch from 13 tiles out is refused by the client before the server sees it.
+5. **The room is a fire-giant camp** (5 × level 86, 111 HP, plus `giantskeleton`s by the crate). The
+   route to the crate is giant-free; the route from the crate back to the doors is not. Walk it
+   waypoint by waypoint, eat *before* each leg, and abort rather than fight.
+6. **Hitpoints regenerate only while logged in** — `[timer,health_regen]` = 1 HP per 100 ticks
+   (`stat.rs2:59`), which on this 100 ms-tick world is **1 HP per 10 s, measured: 12 → 49 in 370 s**.
+   `bots/_template/regen.ts` is the answer to a bad fight; logging out preserves the wound.
+
+Also: dying inside the waterfall loses the amulet, the urn and the runes (only the three priciest
+items survive), which costs a Golrie run + a tomb run + a supplies run to recover — budget for it,
+and do the dungeon in one session at full HP with food.
+
 ### The route, from the local wiki (`wiki/quests/waterfall-quest.md`)
 
 I spent a session probing locs for the dungeon entrance while the answer sat in the repo's own

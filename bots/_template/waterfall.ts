@@ -20,9 +20,12 @@ import { findRoute } from '../../scripts/lib/route';
 import { eatUp, stayAlive, survey } from './survival';
 import {
     climb,
+    countItem,
+    messagesSince,
     hasItem,
     liveLocAt,
     placed,
+    questState,
     recentMessages,
     talkThrough,
     useLoc,
@@ -415,6 +418,401 @@ await runScript(async ({ bot, sdk }) => {
             ' key=' + JSON.stringify(hasItem(sdk, KEY)) +
             ` hp ${done.hp}/${done.maxHp} food ${done.food}`);
         if (!hasItem(sdk, /pebble/i)) throw new Error('no Glarial\'s pebble after the objective loop');
+    }
+
+    if (STAGE === 'supplies') {
+        // The last quarter needs: 1 rope (crossing rock + dead tree), and **18 runes** — 6 air,
+        // 6 water and 6 earth. Not a puzzle to solve: `waterfall_pillars.rs2` sets one bit per
+        // (pillar, rune type) and the statue only opens at `getbit_range(%pillar_waterfall_quest,
+        // 1, 18) = 2^18 - 1` (`quest_waterfall.rs2:417`), i.e. all six rune types on all six
+        // pillars. The "3^6 = 729 states to search" note in HERO-QUESTS was wrong: there is
+        // nothing to search, you place every combination once.
+        //
+        // Betty (3012,3259) sells air/water/earth at 4 gp; the Khazard General Store (2641,3171)
+        // sells rope at 25 gp. Coins come from the bank.
+        const WANT_RUNES = process.env.RUNES !== '0';
+        const RUNE_NEED: Array<[RegExp, string]> = [
+            [/^air rune$/i, 'air'],
+            [/^water rune$/i, 'water'],
+            [/^earth rune$/i, 'earth'],
+        ];
+        const NEED = 6;
+        const have = (re: RegExp) => countItem(sdk, re);
+
+        // Rope first: it is the item that gates the whole route.
+        if (!hasItem(sdk, /^rope$/i)) {
+            const walked = await walkRoute(bot, sdk, { x: 2641, z: 3171 });
+            console.log('[wf] walk to the Khazard store: ' + JSON.stringify(walked));
+            const keeper = sdk.findNearbyNpc(/shop keeper|shopkeeper/i, { reachable: true });
+            if (!keeper) throw new Error('no shopkeeper at the Khazard General Store');
+            const opened = await bot.openShop(keeper);
+            console.log('[wf] shop: ' + JSON.stringify(opened));
+            const bought = await bot.buyFromShop(/^rope$/i, 1).catch((e: Error) => ({ success: false, message: e.message }));
+            console.log('[wf] buy rope: ' + JSON.stringify(bought));
+            await bot.closeShop().catch(() => null);
+            if (!hasItem(sdk, /^rope$/i)) throw new Error(`could not buy a rope (${(bought as any).message}); coins=${have(/^coins$/i)}`);
+        }
+
+        // A net is the food supply's tool (fish + cook at the Lumbridge range); 5 gp at Gerrant's.
+        if (!hasItem(sdk, /small fishing net/i)) {
+            const walked = await walkRoute(bot, sdk, { x: 3013, z: 3226 });
+            console.log('[wf] walk to Gerrant: ' + JSON.stringify(walked));
+            const gerrant = sdk.findNearbyNpc(/gerrant/i, { reachable: true });
+            if (gerrant) {
+                const opened = await bot.openShop(gerrant);
+                const bought = await bot.buyFromShop(/small fishing net/i, 1).catch((e: Error) => ({ success: false, message: e.message }));
+                await bot.closeShop().catch(() => null);
+                console.log('[wf] net: ' + JSON.stringify({ shop: opened, buy: (bought as any).success }));
+            }
+        }
+
+        if (!WANT_RUNES) {
+            console.log('[wf] RUNES=0: keeping the pack light (' + JSON.stringify({ rope: hasItem(sdk, /^rope$/i), net: hasItem(sdk, /net/i) }) + ')');
+            return;
+        }
+
+        const missing = RUNE_NEED.filter(([re]) => have(re) < NEED);
+        console.log('[wf] runes before: ' + JSON.stringify(RUNE_NEED.map(([re, name]) => `${name}:${have(re)}`)) + ` coins:${have(/^coins$/i)}`);
+        if (missing.length) {
+            const walked = await walkRoute(bot, sdk, { x: 3012, z: 3262 });
+            console.log('[wf] walk to Betty: ' + JSON.stringify(walked));
+            const betty = sdk.findNearbyNpc(/betty/i, { reachable: true });
+            if (!betty) throw new Error('Betty not found at Port Sarim (3012,3259)');
+            const opened = await bot.openShop(betty);
+            console.log('[wf] Betty: ' + JSON.stringify(opened));
+            for (const [re, name] of missing) {
+                const want = NEED - have(re);
+                const res = await bot.buyFromShop(re, want).catch((e: Error) => ({ success: false, message: e.message }));
+                console.log(`[wf] buy ${name} x${want}: ` + JSON.stringify(res));
+            }
+            await bot.closeShop().catch(() => null);
+        }
+
+        const after = RUNE_NEED.map(([re, name]) => `${name}:${have(re)}`);
+        const free = 28 - (sdk.getState()?.inventory ?? []).length;
+        console.log('[wf] RESULT rope=' + hasItem(sdk, /^rope$/i) + ' runes=' + JSON.stringify(after) +
+            ` freeSlots=${free} coins:${have(/^coins$/i)}`);
+        if (!hasItem(sdk, /^rope$/i) || RUNE_NEED.some(([re]) => have(re) < NEED)) {
+            throw new Error('supplies incomplete: ' + JSON.stringify({ rope: hasItem(sdk, /^rope$/i), after }));
+        }
+    }
+
+    if (STAGE === 'enter') {
+        // Into the waterfall. The ledge (2511,3463) is unreachable on foot from the mainland
+        // (`scripts/route.ts` puts the nearest reachable tile 10 tiles away, across the river),
+        // so this is the scripted route: raft -> island (inside Hudon's zone) -> rope on the
+        // crossing rock -> rope on the dead tree -> the ledge -> the ledge door (needs the amulet
+        // carried or worn) -> the waterfall interior at (2575,9861).
+        const ROCK_XY = { x: 2512, z: 3468 };
+        const TREE_XY = { x: 2512, z: 3465 };
+        const LEDGE_DOOR_XY = { x: 2511, z: 3464 };
+        const INTERIOR_Z = 9861;
+
+        if (!sdk.getState()?.inGame) throw new Error('not in game');
+        if (!hasItem(sdk, /^rope$/i)) throw new Error('no rope — run STAGE=supplies');
+        if (!hasItem(sdk, /glarial's amulet/i)) throw new Error("no Glarial's amulet — run STAGE=tomb");
+
+        const insideWaterfall = () => (pos(sdk)?.z ?? 0) > 9800 && (pos(sdk)?.x ?? 0) > 2500;
+        if (insideWaterfall()) {
+            console.log('[wf] already inside the waterfall: ' + JSON.stringify(pos(sdk)));
+            return;
+        }
+
+        // Already on the ledge (a previous run came back out through the door): the way in is the
+        // door under our feet, not another raft trip — the ledge is not walkable to the mainland.
+        const onLedge = (() => {
+            const p = pos(sdk);
+            return !!p && Math.abs(p.z - LEDGE_DOOR_XY.z) <= 3 && Math.abs(p.x - LEDGE_DOOR_XY.x) <= 3;
+        })();
+        if (onLedge) {
+            console.log('[wf] on the ledge; opening the door from here');
+            const door = await sdk.sendInteractLoc(LEDGE_DOOR_XY.x, LEDGE_DOOR_XY.z, 2010, 1).catch(() => null);
+            await sdk.waitForTicks(12).catch(() => null);
+            console.log('[wf] ledge door: ' + JSON.stringify({ ok: (door as any)?.success, pos: pos(sdk), msgs: recentMessages(sdk, 4) }));
+            if (!insideWaterfall()) throw new Error(`did not get inside the waterfall: ${recentMessages(sdk, 3).join(' | ')}`);
+            return;
+        }
+
+        // 1. raft (2509,3493) -> (2512,3481), inside zone 0_39_54_14_20..18_25 (the rope throw and
+        // the "Swim to" both check that zone).
+        await walkRoute(bot, sdk, { x: 2509, z: 3493 }, { radius: 900 });
+        const board = await bot.interactLoc(/log raft/i, /board/i).catch((e: Error) => ({ success: false, message: e.message }));
+        await sdk.waitForTicks(20).catch(() => null);
+        console.log('[wf] raft: ' + JSON.stringify({ ok: (board as any).success, pos: pos(sdk) }));
+
+        // 2. rope on the crossing rock. `bot.useItemOnLoc` refuses (cant_reach: the river is
+        // unroutable), but the server handler force-walks the player to 8 tiles south of the rock
+        // itself, so the raw dispatch is the correct instrument — **from exactly 8 tiles south**.
+        // The raft lands at (2512,3481), 13 tiles out, and a dispatch from there answers the
+        // client's "I can't reach that!" without ever reaching the handler (measured 2026-11-30).
+        await bot.walkTo(ROCK_XY.x, ROCK_XY.z + 8, 0, { timeout: 60_000 }).catch(() => null);
+        console.log('[wf] throw-from: ' + JSON.stringify(pos(sdk)));
+        const rope1 = sdk.findInventoryItem(/^rope$/i)!;
+        const throw1 = await sdk.sendUseItemOnLoc(rope1.slot, ROCK_XY.x, ROCK_XY.z, 1996);
+        await sdk.waitForTicks(20).catch(() => null);
+        console.log('[wf] rope on rock: ' + JSON.stringify({ ok: (throw1 as any).success, pos: pos(sdk) }));
+
+        // 3. rope on the dead tree -> the ledge. `[oplocu,overhanging_tree1]` teleports to
+        // 0_39_54_15_7 = (2511,3463). Its op1 "Climb" is the *fail* path (over the waterfall).
+        const rope2 = sdk.findInventoryItem(/^rope$/i);
+        const tree = { x: TREE_XY.x, z: TREE_XY.z };
+        const tie = rope2
+            ? await sdk.sendUseItemOnLoc(rope2.slot, tree.x, tree.z, 2020)
+            : { success: false } as any;
+        await sdk.waitForTicks(12).catch(() => null);
+        console.log('[wf] rope on tree: ' + JSON.stringify({ ok: (tie as any).success, pos: pos(sdk) }));
+
+        // 4. the ledge door: opens only with the amulet carried or worn, then teleports inside.
+        const at = pos(sdk)!;
+        if (Math.abs(at.z - LEDGE_DOOR_XY.z) > 3 || Math.abs(at.x - LEDGE_DOOR_XY.x) > 3) {
+            console.log('[wf] not on the ledge yet: ' + JSON.stringify(at));
+        }
+        const door = await sdk.sendInteractLoc(LEDGE_DOOR_XY.x, LEDGE_DOOR_XY.z, 2010, 1).catch(() => null);
+        await sdk.waitForTicks(12).catch(() => null);
+        console.log('[wf] ledge door: ' + JSON.stringify({ ok: (door as any)?.success, pos: pos(sdk), msgs: recentMessages(sdk, 4) }));
+        dump(sdk, 'after-ledge-door');
+        if (!insideWaterfall()) throw new Error(`did not get inside the waterfall: ${recentMessages(sdk, 3).join(' | ')}`);
+    }
+
+    if (STAGE === 'exitwf') {
+        // Out of the waterfall, with no damage. The interior door `baxtorian_door_waterfall_quest`
+        // (2575,9861) teleports to the ledge `0_39_54_15_7` = (2511,3463); the ledge has no
+        // hostiles within 50 tiles, which makes it the safe place to sit and regenerate. The other
+        // exits all hurt: the dead tree's "Climb" (8 damage) and the crossing rock's "Swim to".
+        const INTERIOR_DOOR = { x: 2575, z: 9861 };
+        const insideWaterfall = () => (pos(sdk)?.z ?? 0) > 9800 && (pos(sdk)?.x ?? 0) > 2500;
+        if (!insideWaterfall()) {
+            console.log('[wf] not inside the waterfall: ' + JSON.stringify(pos(sdk)));
+            return;
+        }
+        const door = await sdk.sendInteractLoc(INTERIOR_DOOR.x, INTERIOR_DOOR.z, 2000, 1).catch(() => null);
+        await sdk.waitForTicks(12).catch(() => null);
+        console.log('[wf] interior door: ' + JSON.stringify({ ok: (door as any)?.success, pos: pos(sdk), msgs: recentMessages(sdk, 3) }));
+        if (insideWaterfall()) throw new Error('did not get out of the waterfall');
+    }
+
+    if (STAGE === 'opendoor') {
+        // Probe: does the puzzle-room door open with plain `op1` from the north side?
+        // `[oploc1,baxtorian_door_2_waterfall_quest]` refuses when `coordz < 9895`; the door at
+        // (2566,9901) is at z 9901, so standing at (2566,9900) is the one place the key should be
+        // unnecessary (and the key costs a trip back through the fire-giant room to the crate).
+        const DOOR = { x: 2566, z: 9901 };
+        const stand = { x: 2566, z: 9900 };
+        const hpFrac = () => {
+            const p = sdk.getState()?.player;
+            return (p?.hp ?? 0) / (p?.maxHp || 1);
+        };
+        console.log('[wf] start ' + JSON.stringify({ pos: pos(sdk), hp: `${sdk.getState()?.player?.hp}/${sdk.getState()?.player?.maxHp}` }));
+
+        // Step off the closed door tile first: the client will not path from a tile it treats as a
+        // wall, which is why the earlier run logged "no waypoints" from (2568,9893).
+        const here = pos(sdk)!;
+        if (here.x === 2568 && here.z === 9893) {
+            await bot.walkTo(2568, 9894, 0, { timeout: 20_000 }).catch(() => null);
+            console.log('[wf] stepped off the door: ' + JSON.stringify(pos(sdk)));
+        }
+        for (let leg = 0; leg < 4; leg++) {
+            const at = pos(sdk)!;
+            if (Math.max(Math.abs(at.x - stand.x), Math.abs(at.z - stand.z)) <= 1) break;
+            if (hpFrac() < 0.12) throw new Error(`HP ${sdk.getState()?.player?.hp} — too low to move, regen first`);
+            const route = findRoute({ ...at }, { ...stand, level: at.level }, { radius: 60 });
+            if (!route.ok) {
+                console.log('[wf] no route to the door: ' + route.reason);
+                break;
+            }
+            for (const wp of route.waypoints.slice(1)) {
+                await bot.walkTo(wp.x, wp.z, 0, { timeout: 20_000 }).catch(() => null);
+            }
+        }
+        console.log('[wf] at the door: ' + JSON.stringify(pos(sdk)));
+
+        const res = await sdk.sendInteractLoc(DOOR.x, DOOR.z, 2002, 1).catch(() => null);
+        await sdk.waitForTicks(6).catch(() => null);
+        console.log('[wf] RESULT door op1: ' + JSON.stringify({
+            ok: (res as any)?.success,
+            pos: pos(sdk),
+            hp: `${sdk.getState()?.player?.hp}/${sdk.getState()?.player?.maxHp}`,
+            msgs: recentMessages(sdk, 4),
+        }));
+    }
+
+    if (STAGE === 'pillars') {
+        // The last room: crate -> key -> the puzzle-room door -> 6 pillars x 3 rune types ->
+        // the amulet on the Statue of Glarial -> the urn on the Chalice of Eternity.
+        //
+        // The success condition is `getbit_range(%pillar_waterfall_quest, 1, 18) = 2^18 - 1`,
+        // so all 18 (pillar, rune) pairs must be placed. Placing a duplicate answers "You remember
+        // putting that type of rune there." and costs nothing, which makes the loop idempotent.
+        const CRATE_XY = { x: 2589, z: 9888 };
+        const PILLAR_XY = [
+            { x: 2562, z: 9910 }, { x: 2562, z: 9912 }, { x: 2562, z: 9914 },
+            { x: 2569, z: 9910 }, { x: 2569, z: 9912 }, { x: 2569, z: 9914 },
+        ];
+        const PUZZLE_DOOR_XY = { x: 2566, z: 9901 };
+        const QUEEN_STATUE_XY = { x: 2565, z: 9916 };
+        const CHALICE_XY = { x: 2603, z: 9910 };
+        const KEY = /^a key$|large key/i;
+        const RUNES = [/^air rune$/i, /^water rune$/i, /^earth rune$/i];
+
+        if (!sdk.getState()?.inGame) throw new Error('not in game');
+
+        // The room between the entry and the puzzle-door corridor is a fire-giant camp (level 86,
+        // 111 HP, five spawns at (2562-2568, 9886-9891) with a `giantskeleton` cluster by the
+        // crate). The closet-size route to the crate passes >4 tiles from every giant; the return
+        // to the door does not, so walk it waypoint by waypoint and stop the moment HP gets thin
+        // rather than discovering it at the far end.
+        const hpFrac = () => {
+            const p = sdk.getState()?.player;
+            return (p?.hp ?? 0) / (p?.maxHp || 1);
+        };
+        const guardedWalk = async (to: { x: number; z: number }, floor = 0.45): Promise<void> => {
+            for (let leg = 0; leg < 10; leg++) {
+                const at = pos(sdk)!;
+                // Eat before moving, not after: a fire giant's cycle is ~5 ticks, so the damage
+                // arrives between waypoints and a bot that only checks HP will always be one bite
+                // late (w06 died at 12/49 holding two shrimps).
+                await eatUp(bot, sdk, 0.7);
+                if (hpFrac() < floor) {
+                    throw new Error(`HP ${sdk.getState()?.player?.hp}/${sdk.getState()?.player?.maxHp} at (${at.x},${at.z}) — giants engaged, retreating instead of dying`);
+                }
+                if (Math.max(Math.abs(at.x - to.x), Math.abs(at.z - to.z)) <= 2) return;
+                const route = findRoute({ x: at.x, z: at.z, level: at.level }, { ...to, level: at.level }, { radius: 120 });
+                if (!route.ok) throw new Error(`no route to (${to.x},${to.z}): ${route.reason}`);
+                for (const wp of route.waypoints.slice(1)) {
+                    const r = await bot.walkTo(wp.x, wp.z, 1, { timeout: 45_000 }).catch((e: Error) => ({ success: false, message: e.message }));
+                    if (!r.success) {
+                        console.log(`[wf] guardedWalk leg (${wp.x},${wp.z}) failed: ${(r as any).message}`);
+                        break;
+                    }
+                }
+            }
+            const end = pos(sdk)!;
+            if (Math.max(Math.abs(end.x - to.x), Math.abs(end.z - to.z)) > 4) {
+                throw new Error(`did not reach (${to.x},${to.z}); at (${end.x},${end.z})`);
+            }
+        };
+
+        const qBefore = questState(sdk, /waterfall/i);
+        console.log('[wf] journal before: ' + JSON.stringify(qBefore) + ' pos ' + JSON.stringify(pos(sdk)));
+
+        // Raw dispatches by coordinate + loc id, not by name. The room holds 25 generic crates
+        // (`crate_old`, `crate2`, ...) and `findNearbyLoc(/^crate$/)` picked one of those: the
+        // answer was the generic handler's "You search the crate but find nothing." and the key
+        // never existed (w06, 2026-11-30). Same trap as "A key" — the name is not the identity.
+        const interactAt = async (x: number, z: number, id: number, op = 1): Promise<boolean> => {
+            const res = await sdk.sendInteractLoc(x, z, id, op).catch(() => null);
+            await sdk.waitForTicks(4).catch(() => null);
+            console.log(`[wf] loc ${id} op${op} at (${x},${z}): ` + JSON.stringify({ ok: (res as any)?.success, pos: pos(sdk), msgs: recentMessages(sdk, 3) }));
+            return !!(res as any)?.success;
+        };
+        const useAt = async (itemRe: RegExp, x: number, z: number, id: number): Promise<boolean> => {
+            const item = sdk.findInventoryItem(itemRe);
+            if (!item) throw new Error(`no ${itemRe} in the pack`);
+            const res = await sdk.sendUseItemOnLoc(item.slot, x, z, id).catch(() => null);
+            await sdk.waitForTicks(4).catch(() => null);
+            console.log(`[wf] use ${item.name} on loc ${id} at (${x},${z}): ` + JSON.stringify({ ok: (res as any)?.success, pos: pos(sdk), msgs: recentMessages(sdk, 4) }));
+            return !!(res as any)?.success;
+        };
+
+        // 1. the quest crate (id 1999) inside the waterfall: the only source of
+        // `baxtorian_key_waterfall_quest` (`quest_waterfall.rs2:369-377`)
+        if (!hasItem(sdk, KEY)) {
+            await guardedWalk({ x: CRATE_XY.x - 1, z: CRATE_XY.z - 1 });
+            await interactAt(CRATE_XY.x, CRATE_XY.z, 1999);
+            for (let t = 0; t < 6 && !hasItem(sdk, KEY); t++) await sdk.waitForTicks(1);
+            console.log('[wf] key held: ' + JSON.stringify(hasItem(sdk, KEY)) + ' pack ' + JSON.stringify((sdk.getState()?.inventory ?? []).map((i: any) => i.name)));
+        }
+
+        // 2. the two baxtorian doors. `[oploc1]` refuses below z 9895 ("The door is locked"), which
+        // is why the key is needed for the first one; `[oplocu]` with the key opens both and walks
+        // the player through (`open_and_close_door`). The key is not consumed.
+        const inPillarRoom = () => {
+            const p = pos(sdk);
+            return !!p && p.z >= 9904 && Math.abs(p.x - 2565) <= 12;
+        };
+        for (let pass = 0; pass < 4 && !inPillarRoom(); pass++) {
+            await guardedWalk({ x: 2568, z: 9892 }).catch(e => console.log('[wf] door1 walk: ' + e.message));
+            await useAt(KEY, 2568, 9893, 2002);
+            if (inPillarRoom()) break;
+            await guardedWalk({ x: 2566, z: 9900 }).catch(e => console.log('[wf] door2 walk: ' + e.message));
+            await useAt(KEY, 2566, 9901, 2002);
+            if (inPillarRoom()) break;
+            await guardedWalk({ x: 2565, z: 9906 }).catch(e => console.log('[wf] into pillars: ' + e.message));
+        }
+        console.log('[wf] in the pillar room: ' + JSON.stringify(inPillarRoom()) + ' pos ' + JSON.stringify(pos(sdk)));
+        dump(sdk, 'pillar-room');
+
+        // 3. eighteen rune placements. Every pillar takes every rune type; a repeat answers "You
+        // remember putting that type of rune there." and costs nothing, so this is idempotent.
+        // Success is all 18 bits (`quest_waterfall.rs2:417`).
+        let placed = 0;
+        for (const pillar of PILLAR_XY) {
+            for (const rune of RUNES) {
+                // Judge by EFFECT ("You place the rune on the stand." / "You remember putting that
+                // type of rune there."), not by the dispatch: on the first attempt three water
+                // placements dispatched `ok` and did nothing, and a filter that hid the expected
+                // messages hid the failures with them (w06, 2026-11-30).
+                let landed = false;
+                for (let attempt = 1; attempt <= 3 && !landed; attempt++) {
+                    const item = sdk.findInventoryItem(rune);
+                    if (!item) {
+                        console.log(`[wf] no ${rune.source} left for (${pillar.x},${pillar.z})`);
+                        break;
+                    }
+                    await bot.walkTo(pillar.x, pillar.z, 1, { timeout: 30_000 }).catch(() => null);
+                    // Read only the messages this dispatch produced. `recentMessages(n)` keeps
+                    // matching the *previous* pillar's "You place the rune on the stand." and
+                    // reports a silent no-op as a success — which is why one water placement kept
+                    // "landing" without consuming a rune.
+                    const before = countItem(sdk, rune);
+                    const cursor = messagesSince(sdk);
+                    const res = await sdk.sendUseItemOnLoc(item.slot, pillar.x, pillar.z, 2004).catch(() => null);
+                    await sdk.waitForTicks(3).catch(() => null);
+                    const fresh = cursor();
+                    const consumed = countItem(sdk, rune) < before;
+                    landed = consumed || fresh.some(m => /place the rune|remember putting/i.test(m));
+                    console.log(`[wf] ${rune.source}@(${pillar.x},${pillar.z}) try${attempt}: ` +
+                        JSON.stringify({ dispatched: !!(res as any)?.success, consumed, finished: landed, left: countItem(sdk, rune), msgs: fresh }));
+                }
+                if (landed) placed++;
+            }
+        }
+        const left = RUNES.map(re => `${re.source}:${countItem(sdk, re)}`).join(' ');
+        console.log(`[wf] placements=${placed} runes left: ${left}`);
+        dump(sdk, 'after-pillars');
+
+        // 4. the amulet on the Statue of Glarial (id 2006 at (2565,9916)). With all 18 bits set this
+        // teleports to the raised room (2603,9914) and consumes the amulet; without them it is a
+        // 20-damage boulder, so the rune count above is the pre-flight check.
+        if (RUNES.some(re => countItem(sdk, re) > 0)) {
+            throw new Error(`runes left in the pack (${left}) — not all 18 placements landed; refusing to take 20 damage from the statue`);
+        }
+        await bot.walkTo(QUEEN_STATUE_XY.x, QUEEN_STATUE_XY.z - 1, 1, { timeout: 60_000 }).catch(() => null);
+        await useAt(/glarial's amulet/i, QUEEN_STATUE_XY.x, QUEEN_STATUE_XY.z, 2006);
+        await sdk.waitForTicks(8).catch(() => null);
+        dump(sdk, 'after-statue');
+        const afterStatue = pos(sdk)!;
+        if (Math.max(Math.abs(afterStatue.x - 2603), Math.abs(afterStatue.z - 9914)) > 6) {
+            throw new Error(`the statue did not raise the ground; still at (${afterStatue.x},${afterStatue.z}) — ${recentMessages(sdk, 4).join(' | ')}`);
+        }
+
+        // 5. the urn on the Chalice of Eternity (id 2014). Needs 5 free slots for the reward:
+        // 2 diamonds, 2 gold bars, 40 mithril seeds.
+        const free = 28 - (sdk.getState()?.inventory ?? []).length;
+        console.log('[wf] free slots at the chalice: ' + free);
+        if (free < 5) throw new Error(`only ${free} free slots; the chalice needs 5 for the reward`);
+        await bot.walkTo(CHALICE_XY.x, CHALICE_XY.z, 2, { timeout: 60_000 }).catch(() => null);
+        await useAt(/urn/i, CHALICE_XY.x, CHALICE_XY.z, 2014);
+        await sdk.waitForTicks(16).catch(() => null);
+        dump(sdk, 'after-chalice');
+
+        const qAfter = questState(sdk, /waterfall/i);
+        const inv = (sdk.getState()?.inventory ?? []).map((i: any) => `${i.name}x${i.count}`);
+        console.log('[wf] RESULT journal=' + JSON.stringify(qAfter) +
+            ' attack=' + JSON.stringify(sdk.getSkill('Attack')) +
+            ' strength=' + JSON.stringify(sdk.getSkill('Strength')) +
+            ' pack=' + JSON.stringify(inv));
+        if (qAfter.status !== 'complete') throw new Error(`quest journal is ${qAfter.status}, not complete — ${recentMessages(sdk, 4).join(' | ')}`);
     }
 
     if (STAGE === 'tomb') {

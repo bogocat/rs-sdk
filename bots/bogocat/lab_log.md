@@ -1126,3 +1126,55 @@ State: Waterfall steps 1-5 done on `w06` (start → raft/Hudon → book+read →
 urn**). Left: equip the amulet, raft again, the ledge door to the puzzle room, 6 air + 6 water +
 6 earth runes on the six pillars (3^6 = 729 against the door as observable), amulet on the statue,
 urn on the Chalice of Eternity → +343,750 Attack and Strength client xp.
+
+## 2026-11-30 (night, later) — Waterfall Quest complete: Attack 49 → 90, Strength 59 → 86
+
+`w06`, one afternoon: journal `complete`, **+343,750 Attack xp and +343,750 Strength xp** (level 90
+and 86), 2 diamonds, 2 gold bars, 40 mithril seeds, 3 quest points. The chain that took four
+sessions to reach the tomb took one more to finish once the routing was known.
+
+**The puzzle room is not a search.** `waterfall_pillars.rs2` sets one bit per *(pillar, rune type)*
+and the statue only opens at `getbit_range(%pillar_waterfall_quest, 1, 18) = 2^18 - 1`
+(`quest_waterfall.rs2:417`): **all 18 pairs**, six pillars × air, water, earth. My earlier note said
+"3^6 = 729 states to brute-force" — wrong, and wrong in a way that would have had me building a
+solver for a lock with no combination. Re-placing a pair answers "You remember putting that type of
+rune there." and costs nothing, so the loop is idempotent.
+
+The measured chain (`STAGE=enter` → `STAGE=pillars`): raft → rope on the crossing rock **from
+exactly 8 tiles south** → rope on the dead tree → the ledge → the ledge door with the amulet →
+interior (2575,9861) → crate #1999 → **A key** → door #2002 at (2568,9893) → door #2002 at
+(2566,9901) → 18 rune placements → amulet on the Statue of Glarial → "The ground raises up before
+you!" → urn on the Chalice of Eternity → complete.
+
+**Four instrument failures, all the same family as the ones before them:**
+
+1. **`findNearbyLoc(/^crate$/)` picked a generic crate.** The room holds 25 of them; the answer was
+   the generic handler's "You search the crate but find nothing." and the key never existed. The
+   quest crate is `#1999` at (2589,9888). Dispatch by **coordinate + id**, not by name — this is the
+   third time a name-based lookup has cost a run ("A key", the crate, the door).
+2. **`recentMessages(n)` cannot judge an effect.** Reading the last two messages matches the
+   *previous* pillar's "You place the rune on the stand." — so a silent no-op scored as a success
+   and one water rune "landed" three runs in a row without being consumed. The fix is the cursor
+   (`messagesSince`) plus the inventory delta, which is what `quest-lib` already had for quest
+   dialogs. Judged properly, the second run placed the two missing runes and the third the last one.
+3. **A rope throw has a range.** `[aplocu,crossing_rock]` force-walks the player to 8 tiles south of
+   the rock itself, so the raft's landing at (2512,3481) — 13 tiles out — gets "I can't reach that!"
+   from the *client* and never reaches the handler. Walk to (2512,3476) first.
+4. **Hitpoints only regenerate while logged in** (`[timer,health_regen]`, 1 HP per 100 ticks). At
+   this world's 100 ms tick that is **1 HP per 10 s — measured 12 → 49 in 370 s**, so `regen.ts` is
+   a legitimate answer to a bad fight. Logging out preserves the wound and the position, which is
+   the opposite of what a wounded bot needs.
+
+**The cost of dying in the waterfall**, now measured: it keeps the three priciest items and dropped
+the amulet, the urn and all 18 runes. Recovering them cost a Golrie run (pebble), a bank trip to
+drop the fishing net, a tomb run (amulet + urn, chest first), a supplies run (18 runes, 72 gp) and
+the re-entry — about 25 minutes of scripted walking for one death in the fire-giant room. Budget it,
+and do the dungeon in one session at full HP with food.
+
+Two small things that made the account survivable at all: `combat.ts COMBAT_PUMP=attack` for 12
+minutes took Attack 49 → 76 (and HP 49 → 64, 32.8 xp/tick), and the *route to the crate* is
+giant-free while the *route back to the doors* is not — so the last run ate before every waypoint
+instead of after.
+
+Waterfall is the second hero quest done end to end by script (`w06`: Cook's Assistant, Restless
+Ghost, Waterfall). The board metric rewards breadth, and this was 157 levels of depth in one quest.
