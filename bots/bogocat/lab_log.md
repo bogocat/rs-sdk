@@ -1046,3 +1046,44 @@ spot).
 Waterfall is now at step 5/12: pebble in hand, next is the tombstone (2558,3444) — which needs an
 **empty pack** (`waterfall_can_enter_glarials_tomb`) — then the pillars. `bank.ts` is the tool for
 that, and `w06` carries an axe, a net, a book and a key.
+
+## 2026-11-30 (night) — the tomb, and the real blocker: a 34-HP account with Strength 1
+
+Glarial's tomb is the second combat dungeon today, and it is worse than the hobgoblins. The
+teleport lands at (2554,9844) and the published state already lists a zombie, a moss giant, a
+skeleton and two goblins within 6 tiles. `w06` (HP 34, Attack 48, **Strength 1, Defence 1**) entered,
+searched the coffin ("Inside you find an urn full of ashes"), walked to the chest, opened it — and
+died standing over it. Three deaths today, each one costing the quest items, because death keeps
+the three priciest and food is not one of them.
+
+The evidence that matters is the pattern, not the run: **this account cannot survive a room of
+level-28+ hostiles at 34 HP with a max hit of 1-digit damage.** Strength 1 means every hit is the
+weapon's base; Defence 1 means everything hits back. Looping `walkRoute`→objective→`walkRoute`
+inside those rooms is a slot machine. Both dungeons are now proven reachable, provably solvable,
+and one bad tick from a restart.
+
+What I fixed in the program anyway (they are real bugs, not balance):
+
+- Once the pebble is in the pack, **climb the ladder out immediately**. `w06` died after printing
+  `RESULT pebble=true` because the loop walked back to the crate for another round.
+- **The gate closes behind you.** After `You open the gate and walk through`, the crate is outside
+  the room, so `walkRoute` spends 40 legs failing to reach it while the hobgoblins work. The loop
+  now only hunts for a key while still on the near side (`z <= gate.z`).
+- The item/message split from earlier (`A key` vs "large key") is why that loop existed at all.
+
+What to do next session, in this order:
+
+1. **Make one account survivable before touching the tomb again.** `combat.ts` pumps Strength
+   first (damage is proportional to it), then Attack; 40-ish Strength plus 40 HP turns these rooms
+   from lethal into routine. `docs/METHODS-RESEARCH.md` already says this; the quest work has been
+   outrunning the account's capability.
+2. Then: `STAGE=golrie` (pebble, ~10 min, now exits the dungeon on success) → `bank.ts` with
+   `KEEP="Glarial's pebble,Shrimps,Anchovies"` → `STAGE=tomb` (chest first, coffin second).
+3. Then the last quarter: equip the amulet, raft, the ledge door → puzzle room, 6 air + 6 water +
+   6 earth on the six pillars (3^6 = 729, brute-forced against the door as observable), amulet on
+   the statue, urn on the Chalice of Eternity → `stat_advance(attack, 137500)` +
+   `(strength, 137500)`.
+
+One more measured fact worth keeping: the **pebble is not consumed** by the tombstone, and Golrie
+hands out a second one if you have lost it (`golrie.rs2`: `if (inv_total(inv, glarial pebble) < 1)`),
+so a death in his chamber costs a 10-minute re-run, not the quest.

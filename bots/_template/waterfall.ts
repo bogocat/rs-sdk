@@ -314,7 +314,12 @@ await runScript(async ({ bot, sdk }) => {
                 await eatUp(bot, sdk, 0.6);
             }
 
-            if (!hasItem(sdk, KEY)) {
+            // Once through the gate the door closes behind you and the crate is outside the room:
+            // walking back there burns 40 legs of exposure while the hobgoblins work on the
+            // account (w06 died that way with the pebble already in the pack). Only look for a key
+            // while we are still on the near side.
+            const insideRoom = (pos(sdk)?.z ?? 0) > GATE.z;
+            if (!hasItem(sdk, KEY) && !insideRoom) {
                 // the key crate, straight ahead of the ladder
                 const walked = await walkRoute(bot, sdk, CRATE);
                 if (!walked.ok) console.log('[wf] crate walk: ' + JSON.stringify(walked));
@@ -324,7 +329,12 @@ await runScript(async ({ bot, sdk }) => {
                 // action - the same trap that read an empty pack right after the bookcase).
                 for (let t = 0; t < 6 && !hasItem(sdk, /large key/i); t++) await sdk.waitForTicks(1);
                 console.log(`[wf] crate: ${JSON.stringify({ ok: search, key: hasItem(sdk, /large key/i), msgs: recentMessages(sdk, 3) })}`);
-                if (!hasItem(sdk, KEY)) {
+                // Once through the gate the door closes behind you and the crate is outside the room:
+            // walking back there burns 40 legs of exposure while the hobgoblins work on the
+            // account (w06 died that way with the pebble already in the pack). Only look for a key
+            // while we are still on the near side.
+            const insideRoom = (pos(sdk)?.z ?? 0) > GATE.z;
+            if (!hasItem(sdk, KEY) && !insideRoom) {
                     const msgs = recentMessages(sdk, 4).join(' | ');
                     if (/nothing of interest/i.test(msgs)) {
                         throw new Error('crate says "nothing of interest": %waterfall_quest is below opened_book — run STAGE=readbook first');
@@ -355,14 +365,135 @@ await runScript(async ({ bot, sdk }) => {
             const pages = await talkThrough(bot, sdk, /golrie/i, 24);
             console.log('[wf] golrie: ' + JSON.stringify(pages));
             for (let t = 0; t < 6 && !hasItem(sdk, /pebble/i); t++) await sdk.waitForTicks(1);
+            // Objective met: get out of the dungeon NOW. Every extra tick in the hobgoblin room
+            // is a chance to lose the pebble to a death (three times on 2026-11-30).
+            if (hasItem(sdk, /pebble/i)) break;
         }
 
         dump(sdk, 'after-golrie');
+        if (hasItem(sdk, /pebble/i)) {
+            await eatUp(bot, sdk, 0.6);
+            for (let up = 0; up < 3 && (pos(sdk)?.z ?? 0) > 6400; up++) {
+                const ladder = sdk.findNearbyLoc(/ladder/i, { reachable: true });
+                if (!ladder) break;
+                const opt = (ladder.optionsWithIndex ?? []).find((o: any) => /climb-up/i.test(o.text))?.opIndex ?? 1;
+                await sdk.sendInteractLoc(ladder.x, ladder.z, (ladder as any).id, opt).catch(() => null);
+                await sdk.waitForTicks(6).catch(() => null);
+            }
+            console.log('[wf] left the dungeon: ' + JSON.stringify(pos(sdk)));
+        }
         const done = survey(sdk);
         console.log('[wf] RESULT pebble=' + JSON.stringify(hasItem(sdk, /pebble/i)) +
             ' key=' + JSON.stringify(hasItem(sdk, KEY)) +
             ` hp ${done.hp}/${done.maxHp} food ${done.food}`);
         if (!hasItem(sdk, /pebble/i)) throw new Error('no Glarial\'s pebble after the objective loop');
+    }
+
+    if (STAGE === 'tomb') {
+        // Steps 4-5: Glarial's tomb. `Use pebble on the Tombstone of Glarial` (2558,3444) teleports
+        // to 0_39_153_58_52 = (2554,9844) — but only if the pack is *peaceful*
+        // (`waterfall_can_enter_glarials_tomb`): no weapon, armour, cape, shield, rune, arrow, bow,
+        // log, knife, needle, thread, leather or clue, carried OR worn. A working bot carries an
+        // axe and a log, so this stage refuses to start until the pack is banked.
+        //
+        // Inside: the coffin "Tomb of glarial" #1993 at (2542,9811) `Search` -> urn full of ashes;
+        // the closed chest #1994 at (2530,9844) `Open` then `Search` -> Glarial's amulet.
+        const TOMBSTONE = { x: 2558, z: 3444 };
+        const COFFIN = { x: 2542, z: 9811 };
+        const CHEST = { x: 2530, z: 9844 };
+        const PEBBLE = /glarial's pebble/i;
+        const FORBIDDEN = /axe|pickaxe|knife|dagger|sword|scimitar|mace|hammer|staff|spear|halberd|javelin|dart|arrow|bow|rune|log|leather|needle|thread|armour|chain|plate|helm|shield|cape|kite|med helm|clue|scroll/i;
+
+        if (!sdk.getState()?.inGame) throw new Error('not in game');
+        if (!hasItem(sdk, PEBBLE)) throw new Error("no Glarial's pebble — run STAGE=golrie first");
+
+        // The tomb is a basement (z ~9844) but on level 0; anything else means we are elsewhere.
+        const inTomb = () => {
+            const p = pos(sdk);
+            return !!p && p.z > 9600 && p.x > 2500 && p.x < 2600;
+        };
+
+        if (!inTomb()) {
+            // Surface first: routing is per-plane, and the dungeon needs its ladder.
+            for (let up = 0; up < 3 && (pos(sdk)?.z ?? 0) > 6400; up++) {
+                const ladder = sdk.findNearbyLoc(/ladder/i, { reachable: true });
+                if (!ladder) break;
+                const opt = (ladder.optionsWithIndex ?? []).find((o: any) => /climb-up/i.test(o.text))?.opIndex ?? 1;
+                const res = await sdk.sendInteractLoc(ladder.x, ladder.z, (ladder as any).id, opt).catch(() => null);
+                await sdk.waitForTicks(6).catch(() => null);
+                console.log('[wf] climb up: ' + JSON.stringify({ loc: ladder.name, ok: (res as any)?.success, pos: pos(sdk) }));
+            }
+
+            const pack = (sdk.getState()?.inventory ?? []).map((i: any) => i.name);
+            const blockers = pack.filter((n: string) => FORBIDDEN.test(n));
+            const worn = ((sdk.getState()?.equipment ?? []) as any[]).map((i: any) => i.name ?? '').filter(Boolean);
+            const wornBlockers = worn.filter((n: string) => FORBIDDEN.test(n));
+            console.log('[wf] pack: ' + JSON.stringify(pack));
+            console.log('[wf] carriers of a forbidden category: ' + JSON.stringify({ inventory: blockers, worn: wornBlockers }));
+            if (blockers.length || wornBlockers.length) {
+                throw new Error(
+                    `the tomb refuses a pack carrying ${JSON.stringify([...blockers, ...wornBlockers])} — ` +
+                    `bank them first: KEEP="Glarial's pebble,Shrimps,Anchovies" WITHDRAW="" bash scripts/batch.sh <bot> bank.ts`,
+                );
+            }
+
+            const walked = await walkRoute(bot, sdk, TOMBSTONE, { preferDir: [-1, -1] });
+            console.log('[wf] walk to the tombstone: ' + JSON.stringify(walked));
+            const stone = liveLocAt(sdk, TOMBSTONE, /tombstone/i) ?? sdk.findNearbyLoc(/tombstone/i, { reachable: true });
+            if (!stone) throw new Error(`no tombstone in view at (${pos(sdk)?.x},${pos(sdk)?.z})`);
+            const pebble = sdk.findInventoryItem(PEBBLE)!;
+            const used = await bot.useItemOnLoc(pebble.name, stone).catch((e: Error) => ({ success: false, message: e.message }));
+            console.log('[wf] pebble on tombstone: ' + JSON.stringify({ ok: (used as any).success, msgs: recentMessages(sdk, 5) }));
+            // "But nothing happens." means the pack still carries something the check refuses.
+            for (let t = 0; t < 10 && !inTomb(); t++) await sdk.waitForTicks(1).catch(() => {});
+            if (!inTomb()) throw new Error(`did not enter the tomb: ${recentMessages(sdk, 3).join(' | ')}`);
+            dump(sdk, 'in-tomb');
+        }
+
+        // Chest FIRST, coffin second. The tomb is a second combat dungeon (the teleport tile has
+        // a zombie, a moss giant, a skeleton and two goblins within 6 tiles), and the chest is 24
+        // tiles west of the landing while the coffin is 33 tiles north — a coffin-first run spent
+        // the account's HP on the detour and died standing over an opened chest (w06, 2026-11-30).
+        // The urn is the cheap half and survives a death; the amulet is the half worth reaching.
+
+        if (!hasItem(sdk, /amulet/i)) {
+            await eatUp(bot, sdk, 0.75);
+            const walked = await walkRoute(bot, sdk, CHEST);
+            console.log('[wf] walk to the chest: ' + JSON.stringify(walked));
+            for (let attempt = 0; attempt < 4 && !hasItem(sdk, /amulet/i); attempt++) {
+                const chest = sdk.findNearbyLoc(/chest/i, { reachable: true }) ?? liveLocAt(sdk, CHEST, /chest/i);
+                if (!chest) {
+                    console.log('[wf] no chest in view: ' + JSON.stringify({ pos: pos(sdk), msgs: recentMessages(sdk, 3) }));
+                    break;
+                }
+                // Closed chest: `Open` swaps in the open form; `Search` (op1 again) hands over the
+                // amulet. Two interactions on two different loc ids.
+                await bot.interactLoc(chest, /open|search/i).catch(() => null);
+                await sdk.waitForTicks(4).catch(() => null);
+                const amulet = (sdk.getState()?.inventory ?? []).some((i: any) => /amulet/i.test(i.name));
+                console.log(`[wf] chest pass ${attempt + 1}: ` + JSON.stringify({ amulet, pos: pos(sdk), msgs: recentMessages(sdk, 3) }));
+                if (amulet) break;
+                await eatUp(bot, sdk, 0.6);
+            }
+        }
+
+        if (!hasItem(sdk, /urn/i)) {
+            await eatUp(bot, sdk, 0.6);
+            const walked = await walkRoute(bot, sdk, COFFIN);
+            console.log('[wf] walk to the coffin: ' + JSON.stringify(walked));
+            const coffin = liveLocAt(sdk, COFFIN, /tomb of glarial|coffin/i) ?? sdk.findNearbyLoc(/tomb of glarial|coffin/i, { reachable: true });
+            if (coffin) {
+                const left = await sdk.sendInteractLoc(coffin.x, coffin.z, (coffin as any).id, 1).catch(() => null);
+                await sdk.waitForTicks(5).catch(() => null);
+                console.log('[wf] coffin: ' + JSON.stringify({ ok: (left as any)?.success, urn: hasItem(sdk, /urn/i), msgs: recentMessages(sdk, 3) }));
+            }
+        }
+
+        dump(sdk, 'after-tomb');
+        const inv = (sdk.getState()?.inventory ?? []).map((i: any) => i.name);
+        console.log('[wf] RESULT urn=' + JSON.stringify(hasItem(sdk, /urn/i)) +
+            ' amulet=' + JSON.stringify(hasItem(sdk, /amulet/i)) + ' pack=' + JSON.stringify(inv));
+        if (!hasItem(sdk, /urn/i) || !hasItem(sdk, /amulet/i)) throw new Error(`tomb incomplete: urn=${hasItem(sdk, /urn/i)} amulet=${hasItem(sdk, /amulet/i)}`);
     }
 
     if (STAGE === 'escape') {
