@@ -262,6 +262,28 @@ await runScript(async ({ bot, sdk }) => {
         // while the hobgoblins ate the account (w06, 2026-11-30). Match what the pack calls it.
         const KEY = /^a key$|large key/i;
 
+        /** Out of Golrie's chamber: the gate closes behind you, so open it, then climb the ladder. */
+        const leaveChamber = async (): Promise<void> => {
+            for (let attempt = 0; attempt < 4 && (pos(sdk)?.z ?? 0) > 6400; attempt++) {
+                const door = sdk.findNearbyLoc(/door|gate/i, { reachable: true });
+                if (door) {
+                    const opt = (door.optionsWithIndex ?? []).find((o: any) => /open/i.test(o.text))?.opIndex ?? 1;
+                    await sdk.sendInteractLoc(door.x, door.z, (door as any).id, opt).catch(() => null);
+                    await sdk.waitForTicks(4).catch(() => null);
+                }
+                const ladder = sdk.findNearbyLoc(/ladder/i, { reachable: true });
+                if (ladder) {
+                    const up = (ladder.optionsWithIndex ?? []).find((o: any) => /climb-up/i.test(o.text))?.opIndex ?? 1;
+                    await sdk.sendInteractLoc(ladder.x, ladder.z, (ladder as any).id, up).catch(() => null);
+                    await sdk.waitForTicks(6).catch(() => null);
+                    continue;
+                }
+                // Still boxed in (gate not passed): walk toward the ladder's side of the room.
+                await walkRoute(bot, sdk, { x: 2533, z: 9557 }).catch(() => null);
+            }
+            console.log('[wf] leaveChamber -> ' + JSON.stringify(pos(sdk)));
+        };
+
         if (!sdk.getState()?.inGame) throw new Error('not in game');
         const startedAt = { lifeId: sdk.getState()?.player?.lifeId, hp: sdk.getState()?.player?.hp };
         const died = () => {
@@ -272,12 +294,25 @@ await runScript(async ({ bot, sdk }) => {
 
         const start = survey(sdk);
         console.log(`[wf] start hp ${start.hp}/${start.maxHp} food ${start.food} pos ${JSON.stringify(pos(sdk))}`);
-        if (start.food < 1) {
-            throw new Error(`no cooked food for the hobgoblin chamber (hp ${start.hp}/${start.maxHp}); fish+cook or buy first`);
+        // The chamber killed a 34-HP account repeatedly; a 49-HP one with a real Strength level
+        // can fight its way out (`stayAlive` swings below 40%), so the hard stop is capability-
+        // dependent rather than absolute.
+        if (start.food < 1 && start.maxHp < 40) {
+            throw new Error(`no cooked food and only ${start.maxHp} max HP for the hobgoblin chamber; train or fish first`);
         }
         // This is a smash-and-grab, not a fight: 9 hobgoblins (level 28) and zombies live here and
         // a 34-HP account loses that trade. Eat, keep moving, and only swing back below 40% HP.
         const FIGHT_BELOW = Number(process.env.WF_FIGHT_BELOW ?? 0.4);
+
+        // Already in the chamber with the objective in hand (a previous run got the pebble then
+        // died / lost its session): leave before doing anything else, or every later step's
+        // routing fails with "destination is unreachable — may be underground".
+        if ((pos(sdk)?.z ?? 0) > 6400 && hasItem(sdk, /pebble/i)) {
+            await leaveChamber();
+            dump(sdk, 'left-chamber');
+            console.log('[wf] RESULT pebble=true (already held; left the dungeon)');
+            return;
+        }
 
         // 1. get underground. Routing is per-plane (`findRoute` takes a level), so an upstairs
         // start would plan a route to the ladder on the floor above it and fail.
@@ -373,14 +408,7 @@ await runScript(async ({ bot, sdk }) => {
         dump(sdk, 'after-golrie');
         if (hasItem(sdk, /pebble/i)) {
             await eatUp(bot, sdk, 0.6);
-            for (let up = 0; up < 3 && (pos(sdk)?.z ?? 0) > 6400; up++) {
-                const ladder = sdk.findNearbyLoc(/ladder/i, { reachable: true });
-                if (!ladder) break;
-                const opt = (ladder.optionsWithIndex ?? []).find((o: any) => /climb-up/i.test(o.text))?.opIndex ?? 1;
-                await sdk.sendInteractLoc(ladder.x, ladder.z, (ladder as any).id, opt).catch(() => null);
-                await sdk.waitForTicks(6).catch(() => null);
-            }
-            console.log('[wf] left the dungeon: ' + JSON.stringify(pos(sdk)));
+            await leaveChamber();
         }
         const done = survey(sdk);
         console.log('[wf] RESULT pebble=' + JSON.stringify(hasItem(sdk, /pebble/i)) +

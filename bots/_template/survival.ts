@@ -65,7 +65,9 @@ export async function phaseAlign(sdk: BotSDK, name: string): Promise<void> {
 const HOSTILE = /giant spider|^spider$|goblin|imp|bear|skeleton|zombie|bat|scorpion|dark wizard|thief|highwayman|customer/i;
 // `raw ` is excluded on purpose: raw shrimps match a naive /shrimps/ test but cannot be
 // eaten, which made the bot report "food: 3" while starving to 1/10 HP (2026-11-28).
-const FOOD = /^(?!raw\b).*(bread|shrimps|meat|trout|salmon|tuna|cake|banana|stew)/i;
+// `anchovies` were missing until 2026-11-30: they are cooked, edible, and a bot carrying two of
+// them reported `food 0` and refused to enter a dungeon it was perfectly able to survive.
+const FOOD = /^(?!raw\b).*(bread|shrimps|anchovies|meat|trout|salmon|tuna|cake|banana|stew)/i;
 const isFood = (name: string) => FOOD.test(name) && !/^raw /i.test(name);
 
 export type Survival = {

@@ -1087,3 +1087,42 @@ What to do next session, in this order:
 One more measured fact worth keeping: the **pebble is not consumed** by the tombstone, and Golrie
 hands out a second one if you have lost it (`golrie.rs2`: `if (inv_total(inv, glarial pebble) < 1)`),
 so a death in his chamber costs a 10-minute re-run, not the quest.
+
+## 2026-11-30 (late) — combat first, then the tomb works: amulet + urn in the pack
+
+Ten minutes of `combat.ts` with `COMBAT_PUMP=strength` on `w06`:
+
+| before | after |
+| --- | --- |
+| HP 34, Attack 48, **Strength 1**, Defence 1 | **HP 49**, Attack 48, **Strength 59**, Defence 1 |
+| 195 kills, 82,570 xp, **13.6 xp/tick** | |
+
+That is the whole difference. The same `STAGE=tomb` that died standing over the chest earlier ran
+clean: chest pass 1 opened it, pass 2 said "You search the chest and find a small amulet", the
+coffin walk survived a moss giant and two skeletons in the pack, and `w06` finished at **HP
+comfortable with Glarial's amulet and Glarial's urn**. `stayAlive`'s fight branch (below 40%) is
+what makes it work — with Strength 59 the account *wins* those trades instead of paying for them.
+
+Recording this the way it should have been recorded two deaths ago: **capability is a
+precondition for the dungeon legs, not a variable to tune around.** `docs/METHODS-RESEARCH.md`
+already said "pump Strength first"; the quest work had been outrunning the account.
+
+Two more instrument bugs, both the same shape as the "A key" one:
+
+1. **`anchovies` were not in `survival.ts`'s FOOD regex**, so a bot holding two cooked anchovies
+   reported `food 0` and refused to enter a dungeon it could have survived. Cooked-food detection
+   is a whitelist, and whitelists silently under-report.
+2. **Absence of an item in one session is not evidence it did not arrive.** The coffin's
+   "Inside you find an urn full of ashes" reported `urn=false` at the end of the run (state read
+   too early), and the urn was simply there at the start of the next session. The published-state
+   lag can outlive the session boundary; only a *later* read can call an item absent.
+
+Also added `leaveChamber()`: after Golrie the gate closes behind you, so the way out is open the
+door, then climb the ladder — otherwise every subsequent stage fails with "destination is
+unreachable — may be underground", which is how a bot with the pebble in its pack spent a session
+unable to reach the bank at all.
+
+State: Waterfall steps 1-5 done on `w06` (start → raft/Hudon → book+read → pebble → **amulet +
+urn**). Left: equip the amulet, raft again, the ledge door to the puzzle room, 6 air + 6 water +
+6 earth runes on the six pillars (3^6 = 729 against the door as observable), amulet on the statue,
+urn on the Chalice of Eternity → +343,750 Attack and Strength client xp.
