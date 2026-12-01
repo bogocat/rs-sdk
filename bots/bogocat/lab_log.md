@@ -1222,3 +1222,69 @@ Two costs the reproduction made measurable:
 `w19` is also the honest record of the cost: it reached the tomb (amulet + urn in the pack) twice
 and lost both to travel deaths before the runes leg was survivable, then finished on the third
 attempt with more food. The failure was never a stage.
+
+## 2026-12-01 — why the accounts kept dying: 0 of 8 quest deaths were the fire giants
+
+Question worth answering with data, because the intuition ("the giants killed us") is wrong and the
+real answer changes the fix. Death sites, pulled from the traces and logs (`Pos` at hp 0, or the
+last walk leg before the abort):
+
+| run | site | what lives there |
+| --- | --- | --- |
+| w06 11-29 23:42 | (2533,9556) | Golrie's chamber landing — hobgoblins |
+| w06 11-29 23:50 | (2533,9556) | same, `hp 0/34 food 0` |
+| w06 11-30 14:39 | (2530,9843) (trace `hp 2/34`) | Glarial's tomb, at the chest — zombie + skeleton + moss giant |
+| w06 11-30 14:46 | (2548,9566) | Golrie's chamber, at the crate |
+| w19 11-30 22:52 | (2842,3499) (trace `hp 5/54`) | White Wolf pass — pack wolves / leader |
+| w19 11-30 23:22, 12-01 00:42 | (2531,9844) | Glarial's tomb, at the chest |
+| w24 11-30 23:28 | (2541,9811) | Glarial's tomb, at the coffin |
+
+**The fire-giant room never killed anyone.** It only ever forced a retreat — the HP guard fired at
+12/49 and 9/49 in the corridor. The killers were hobgoblins (max hit **3**), zombies (3), giant
+skeletons (5), a moss giant (6) and a wolfpack leader (7).
+
+Mechanics, computed from the content rather than assumed (`combat.rs2`, `npc_combat_melee.rs2`,
+`player_combat_stat.rs2`, and each mob's `all.npc` row) — against what our accounts actually were,
+**Defence 1 and no armour → defence roll 576**:
+
+| mob | max hit | hit chance | attack rate | aggro (`huntrange`) | dmg/s here | secs to eat 49 HP |
+| --- | --- | --- | --- | --- | --- | --- |
+| fire giant | 11 | 96% | 5t | 2t | **10.5** | 4.7 |
+| giant skeleton | 5 | 91% | 4t | 1t | 5.7 | 8.6 |
+| wolfpack leader | 7 | 93% | 4t | 2t | 8.2 | 6.0 |
+| moss giant | 6 | 92% | 6t | 2t | 4.6 | 10.6 |
+| white wolf | 4 | 88% | 4t | 2t | 4.4 | 11.1 |
+| hobgoblin | 3 | 85% | 4t | **1t** | 3.2 | 15.4 |
+| zombie (armed) | 3 | 85% | 5t | 1t | 2.5 | 19.3 |
+
+**dmg/s is wall-clock, and that is the real finding.** `NODE_TICKRATE=100 ms` (600 upstream), so a
+fire giant swings twice a second and a hobgoblin 2.5 times. Our control loop spends 1-3 ticks on a
+decision, so **reactive healing cannot work here** — food has to be eaten pre-emptively, and the
+health bar goes from "fine" to "dead" inside one `walkTo` leg. Everything the bot does is 6x
+faster in wall-clock; only its *reasoning* latency is not.
+
+Also: **none of these rooms is multi-combat** (`maps/multiway.csv` has no rectangle over them), so
+you only ever face one attacker at a time — which makes avoiding aggro far more valuable than
+out-healing it.
+
+### The fix ranking, with numbers
+
+1. **Protect from Melee — 100% mitigation, and we already had it.** `npc_combat_melee.rs2:44-46`
+   sets `$damage = 0` for melee when `%prayer14` is active. Needs Prayer **43**; The Restless Ghost
+   (which the fleet does routinely, +1 QP) awards 28,125 Prayer xp = **level 47**. Measured live on
+   `w06` with the new `bots/_template/prayerprobe.ts`: activates at index 14, drains **~0.83 s per
+   point**, so 47 points ≈ **39 seconds of total melee immunity** — longer than any crossing here.
+   Points are charged at an altar (`Pray-at`): Lumbridge (3243,3205), one 14 tiles from Golrie's
+   ladder (2529,3286), one near the waterfall (2694,3462). This is the single highest-leverage fix
+   and it costs one quest we already run.
+2. **Pathing that respects `huntrange`.** Aggro radius is **1-2 tiles** for every mob in the list.
+   We already have every spawn point (`world-index.json`) and a router (`scripts/route.ts`); a cost
+   term that keeps the path ≥3 tiles from hostile spawns would avoid most of these fights outright,
+   needs no stats, and works with single-way combat.
+3. **More HP / more damage.** Linear and real: HP 34 → 49 is +44% survival time, and Strength
+   1 → 59 halves the time-to-kill (which is what finally made the tomb survivable). But it is a
+   multiplier on a losing position, not a fix.
+4. **Food.** Necessary, third-order. A shrimp heals 3; a fire giant deals 10.5 dmg/s, so you cannot
+   out-eat one — you need the fight to end or the damage to be nullified. Against hobgoblins and
+   zombies (2.5-3.2 dmg/s) food is exactly what keeps an account alive, at ~2 shrimp per hit taken.
+   Several of the deaths above had `food 0`, which is a planning bug, not a balance problem.
