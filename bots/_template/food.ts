@@ -82,10 +82,15 @@ await runScript(async ({ bot, sdk }) => {
     if (hasLog()) console.log('[food] carrying a log for the campfire');
 
     // --- fish -------------------------------------------------------------------------
+    // A dialog left over from the previous session (a level-up, or a shop) blocks movement
+    // entirely: every candidate spot then answers "unreachable: walk failed", which reads like a
+    // pathing bug and is not one.
+    await bot.dismissBlockingUI().catch(() => {});
     let atSpot = false;
     for (const spot of SPOT_CANDIDATES) {
         const st = sdk.getState();
         if (st?.player?.lifeId !== lifeId0) throw new Error('died while travelling to a fishing spot');
+        await bot.dismissBlockingUI().catch(() => {});
         const move = await bot.walkTo(spot.x, spot.z, 6, { timeout: 60_000 }).catch(() => ({ success: false, message: 'walk failed' }));
         if (!move.success) {
             console.log(`[food] spot (${spot.x},${spot.z}) unreachable: ${move.message}`);
@@ -150,55 +155,91 @@ await runScript(async ({ bot, sdk }) => {
         const toKitchen = await bot.walkTo(KITCHEN.x, KITCHEN.z, 4, { timeout: 60_000 });
         if (!toKitchen.success) throw new Error(`cannot reach the kitchen range: ${toKitchen.message}`);
 
-        // `Cooking range [cooksquestrange#114]` at (3212,3215) is a range too — matching only
-        // /^range$/ missed it and sent every pass down the campfire path, which needs a
-        // tinderbox. A second plain range stands at (3230,3196), 8 tiles east of the castle.
+        // Ranges, in order of preference. `Cooking range [cooksquestrange#114]` at (3212,3215) is
+        // the castle kitchen and is **quest-locked behind Cook's Assistant**: a fresh account gets
+        // a silent no-op there (`useItemOnLoc` returns success, nothing cooks, no message), which
+        // is how two accounts ended a session holding eight raw shrimps and `cooked 0`. The plain
+        // `Range [range#2728]` at (3230,3196) has no such gate, so it is tried FIRST; the kitchen
+        // is kept as a second option (it is closer and works post-quest), and a lit fire is last.
         const RANGE_LOC = /^(cooking )?range$/i;
-        let range = sdk.findNearbyLoc(RANGE_LOC, { reachable: true });
-        if (!range) {
-            await bot.walkTo(KITCHEN.x, KITCHEN.z, 1, { timeout: 30_000 }).catch(() => {});
-            range = sdk.findNearbyLoc(RANGE_LOC, { reachable: true });
+        const RANGE_SPOTS = [
+            { x: 3231, z: 3197, label: 'plain range (3230,3196)' },
+            { x: KITCHEN.x, z: KITCHEN.z, label: "castle kitchen range" },
+        ];
+
+        const cookPass = async (range: any): Promise<number> => {
+            let progressed = 0;
+            for (let pass = 0; pass < RAWS_PER_PASS && raws(sdk) > 0; pass++) {
+                // A level-up dialog blocks every other action without a message: a fishing level
+                // mid-session left `Raw shrimps x7` uncooked with eight "successful" dispatches.
+                await bot.dismissBlockingUI().catch(() => {});
+                const raw = (sdk.getState()?.inventory ?? []).find((i: any) => /^raw /i.test(i.name));
+                if (!raw) break;
+                const beforeRaw = raws(sdk);
+                const beforeCooked = cooked(sdk);
+                const res = await bot.useItemOnLoc(raw.name, range).catch((e: Error) => ({ success: false, message: e.message }));
+                if (!res.success) {
+                    console.log(`[food] cook attempt failed: ${res.message}`);
+                    break;
+                }
+                // Cooking takes several ticks. Reading the inventory after a fixed 3 ticks said
+                // "no progress" on fish that were still on the fire, which then fell through to
+                // the next range and the campfire — one cooked shrimp out of nine (w19, 2026-11-30).
+                for (let t = 0; t < 15; t++) {
+                    await sdk.waitForTicks(1).catch(() => {});
+                    if (raws(sdk) < beforeRaw) break;
+                }
+                summary.cooked = cooked(sdk);
+                if (summary.cooked > beforeCooked) {
+                    progressed++;
+                    console.log(`[food] cooked ${summary.cooked}/${FOOD_TARGET}`);
+                } else if (raws(sdk) < beforeRaw) {
+                    // Burned: the raw is gone, which is still a live range.
+                    progressed++;
+                    console.log('[food] burned one (range works, Cooking is low)');
+                } else {
+                    console.log('[food] range produced nothing; trying the next one');
+                    break;
+                }
+            }
+            return progressed;
+        };
+
+        let cookedSomething = false;
+        for (const spot of RANGE_SPOTS) {
+            if (raws(sdk) === 0) break;
+            await bot.walkTo(spot.x, spot.z, 2, { timeout: 60_000 }).catch(() => {});
+            const range = sdk.findNearbyLoc(RANGE_LOC, { reachable: true });
+            if (!range) {
+                console.log(`[food] no range in view at ${spot.label}`);
+                continue;
+            }
+            console.log(`[food] cooking at ${spot.label}`);
+            if (await cookPass(range) > 0) cookedSomething = true;
         }
-        if (!range) {
-            await bot.walkTo(3231, 3197, 2, { timeout: 60_000 }).catch(() => {});
-            range = sdk.findNearbyLoc(RANGE_LOC, { reachable: true });
-        }
-        // Fall back to our own campfire: the `[oplocu,_cooking_fire]` handler cooks fish on
-        // a fire exactly like a range, and a fire needs only a log plus the tinderbox every
-        // account already carries. The Lumbridge kitchen range turned out to be unreachable
-        // from the courtyard, which stranded every caught shrimp.
-        if (!range) {
+
+        // Last resort: our own campfire. `[oplocu,_cooking_fire]` cooks fish exactly like a range
+        // and needs only a log plus a tinderbox.
+        if (!cookedSomething && raws(sdk) > 0) {
             let log = (sdk.getState()?.inventory ?? []).find((i: any) => /^logs$/i.test(i.name));
             if (!log) {
-                // Chop one for the fire: the account carries an axe, and a single log is
-                // enough to cook a full inventory of shrimp.
                 const tree = sdk.findNearbyLoc(/^tree$/i, { reachable: true });
                 if (tree) {
                     await bot.chopTree(tree).catch(() => {});
                     log = (sdk.getState()?.inventory ?? []).find((i: any) => /^logs$/i.test(i.name));
                 }
             }
-            if (!log) throw new Error('no reachable range and no logs to light a fire');
-            const lit = await bot.burnLogs(log.name).catch((e: Error) => ({ success: false, message: e.message }));
-            if (!lit.success) throw new Error(`could not light a fire: ${lit.message}`);
-            await sdk.waitForTicks(2).catch(() => {});
-            range = sdk.findNearbyLoc(/^fire$/i);
-            if (!range) throw new Error('lit a fire but cannot see it');
-            console.log('[food] cooking on a campfire');
-        }
-
-        for (let pass = 0; pass < RAWS_PER_PASS && raws(sdk) > 0; pass++) {
-            const raw = (sdk.getState()?.inventory ?? []).find((i: any) => /^raw /i.test(i.name));
-            if (!raw) break;
-            const before = cooked(sdk);
-            const res = await bot.useItemOnLoc(raw.name, range).catch((e: Error) => ({ success: false, message: e.message }));
-            if (!res.success) {
-                console.log(`[food] cook attempt failed: ${res.message}`);
-                break;
+            if (log) {
+                const lit = await bot.burnLogs(log.name).catch((e: Error) => ({ success: false, message: e.message }));
+                if (lit.success) {
+                    await sdk.waitForTicks(2).catch(() => {});
+                    const fire = sdk.findNearbyLoc(/^fire$/i);
+                    if (fire) {
+                        console.log('[food] cooking on a campfire');
+                        if (await cookPass(fire) > 0) cookedSomething = true;
+                    }
+                }
             }
-            await sdk.waitForCondition((s: any) => (s?.inventory ?? []).filter((i: any) => /^raw /i.test(i.name)).length < 1 || false, 8_000).catch(() => {});
-            summary.cooked = cooked(sdk);
-            if (summary.cooked > before) console.log(`[food] cooked ${summary.cooked}/${FOOD_TARGET}`);
         }
     }
 

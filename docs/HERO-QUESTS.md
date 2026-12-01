@@ -589,3 +589,46 @@ boards the raft without a rope "stranded". That was wrong on two counts:
 So the island is a *soft* trap: any session can leave it in one click, at the price of 8 HP. The
 program still buys a rope first (`ensureRope()`) because that is the quest path, and
 `STAGE=escape` exists as the recovery action.
+
+### Reproduced on other accounts — `scripts/waterfall-run.sh`
+
+`w06` finishing the quest proved the stages work. It proved nothing about whether they are
+*reproducible*, so the whole chain became one command:
+
+```bash
+scripts/waterfall-run.sh w24            # prep + every stage, stop at the first failure
+FROM=tomb SKIP_BANK=1 DROP=Longbow scripts/waterfall-run.sh w24   # resume mid-chain
+```
+
+It runs prep (net -> food -> combat -> gold), then start -> raft -> escape -> book -> supplies ->
+food -> golrie -> tomb -> surface -> supplies(runes) -> enter -> pillars, verifying each stage by
+`verdict=PASS` and reporting the journal at the end.
+
+**`w24` completed it unattended on 2026-12-01**: Attack 64 -> 87, Strength 48 -> 84, journal
+`complete`, 3 QP, and **all 18 pillar placements landed in a single pass** (the effect-checked loop
+from the w06 run). The stages needed no coordinate changes — every fix was a program bug, which is
+the property that makes it a reproduction rather than a replay.
+
+Seven bugs the second and third accounts exposed, none of them stage bugs:
+
+| symptom | cause | fix |
+| --- | --- | --- |
+| every fishing spot "unreachable: walk failed" | a level-up dialog left open from the previous session blocks movement | `dismissBlockingUI()` before each walk and cook |
+| `cooked 0` with 8 raw fish, no error | cook read the inventory after a fixed 3 ticks; fish were still on the fire, so every range looked broken | wait for the raw count to drop (up to 15 ticks), and treat a burn as progress |
+| `no ladder in view` right after a clean golrie run | the raft stage's legacy rope throw stranded the bot on the crossing rock, a sealed pocket | `RAFT_CROSS=1` gates it; crossing belongs to `STAGE=enter` |
+| died on the tombstone -> Betty leg holding five shrimp it never ate | `walkRoute` re-planned position but never ate | it eats to 70% before every leg |
+| died one minute after a tomb PASS, losing amulet + urn | the stage ended standing on a zombie/moss-giant landing | climb out (`STAGE=surface` in the chain) |
+| tomb refused the pack: 3 × Longbow | no arrows, no bank within 700 tiles | `DROP=Longbow` (explicit, not guessed) |
+| the tomb "urn=false" although the coffin said "you find an urn full of ashes" | published-state lag, sometimes past the session boundary | the stage accepts message evidence and a re-run picks up the rest |
+
+**The capability gate is real and quantifiable.** The same scripts that die at 25-34 HP finish
+cleanly at ~50 HP with a real Strength level: `combat.ts COMBAT_PUMP=strength` for 10-12 minutes
+turned w24's Strength 1 -> 48 and w19's 28 -> 63. Attack alone is not enough (w24 at Attack 64 /
+Strength 1 died in the tomb twice with food); damage is proportional to Strength
+(`docs/METHODS-RESEARCH.md`).
+
+**Travel is the other cost.** Every long leg between the western shops/bank and the eastern quest
+area crosses wolf and highwayman country — measured with `scripts/route.ts`: 20-32 hostile spawns
+within 2 tiles on Draynor <-> Waterfall, 3 on the golrie-ladder -> tombstone leg. That is why the
+chain buys everything on the west side first, then does the eastern block (book, golrie, tomb) in
+one push instead of shuttling.

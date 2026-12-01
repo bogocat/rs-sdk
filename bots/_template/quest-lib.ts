@@ -5,6 +5,7 @@ import type { BotSDK } from '../../sdk/index';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs';
 import { dirname, join } from 'path';
 import { findRoute, type Tile } from '../../scripts/lib/route';
+import { eatUp } from './survival';
 
 // Quest runner library (docs/HERO-QUESTS.md step 1).
 //
@@ -551,6 +552,11 @@ export async function walkRoute(
     let waypointsSeen = 0;
 
     for (let leg = 0; leg < maxLegs; leg++) {
+        // Eat before each leg. The long walks in this world cross wolf and highwayman country
+        // (measured: 20-32 hostile encounters within 2 tiles on every Draynor <-> Waterfall trip),
+        // and a walk that only re-plans position re-plans a corpse: w19 died on the tombstone ->
+        // Betty leg holding five cooked shrimp it never ate.
+        await eatUp(bot, sdk, Number(process.env.WALK_EAT_FRAC ?? 0.7)).catch(() => {});
         const from = here(sdk);
         const route = findRoute(
             { x: from.x, z: from.z, level },

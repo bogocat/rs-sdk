@@ -16,6 +16,8 @@
 declare const process: { env: Record<string, string | undefined> };
 
 import { runScript } from '../../sdk/runner';
+import type { BotActions } from '../../sdk/actions';
+import type { BotSDK } from '../../sdk/index';
 import { findRoute } from '../../scripts/lib/route';
 import { eatUp, stayAlive, survey } from './survival';
 import {
@@ -57,6 +59,24 @@ const dump = (sdk: any, label: string) => {
             })
     );
 };
+
+/**
+ * Get to the ground floor before routing anywhere.
+ *
+ * `findRoute` (and the client) route per-plane: a bot on L1 aiming at a shop, a ladder or a raft
+ * gets "no walkable route ... level 1" and every downstream stage fails. The bookcase in Hadley's
+ * house is upstairs, so the natural order (book, then shops) walks straight into this.
+ */
+async function toGroundFloor(bot: BotActions, sdk: BotSDK): Promise<void> {
+    for (let down = 0; down < 3 && (sdk.getState()?.player?.level ?? 0) > 0; down++) {
+        const stairs = sdk.findNearbyLoc(/staircase|stairs|ladder/i, { reachable: true });
+        if (!stairs) break;
+        const opt = (stairs.optionsWithIndex ?? []).find((o: any) => /climb-down/i.test(o.text))?.opIndex ?? 1;
+        const res = await sdk.sendInteractLoc(stairs.x, stairs.z, (stairs as any).id, opt).catch(() => null);
+        await sdk.waitForTicks(6).catch(() => null);
+        console.log('[wf] to ground floor: ' + JSON.stringify({ loc: stairs.name, ok: (res as any)?.success, level: sdk.getState()?.player?.level }));
+    }
+}
 
 await runScript(async ({ bot, sdk }) => {
     if (!sdk.getState()?.inGame) throw new Error('not in game');
@@ -195,9 +215,12 @@ await runScript(async ({ bot, sdk }) => {
         await bot.closeInterface().catch(() => null);
         dump(sdk, 'after-raft-dialog');
 
-        // From the island: rope on the crossing rock, which requires being inside the zone and
-        // south of the rock (z greater than 3468).
-        const rock = sdk.findNearbyLoc(/^rock$/i);
+        // From the island: rope on the crossing rock. **Only when asked** (`RAFT_CROSS=1`): the
+        // throw force-moves the player onto the rock, which is a sealed pocket — from there no
+        // route exists to anywhere, so a `raft` stage that also crossed stranded w19 and cost the
+        // whole remaining chain (2026-11-30). Cross in `STAGE=enter`, which throws from exactly 8
+        // tiles south and continues to the tree and the ledge.
+        const rock = process.env.RAFT_CROSS === '1' ? sdk.findNearbyLoc(/^rock$/i) : null;
         console.log('[wf] rock: ' + JSON.stringify(rock ? { x: rock.x, z: rock.z } : null));
         if (rock && hasRope()) {
             // The rope is *thrown*: the server's handler force-walks the player to 8 tiles south
@@ -317,20 +340,13 @@ await runScript(async ({ bot, sdk }) => {
             return;
         }
 
-        // 1. get underground. Routing is per-plane (`findRoute` takes a level), so an upstairs
-        // start would plan a route to the ladder on the floor above it and fail.
-        for (let down = 0; down < 3 && (pos(sdk)?.level ?? 0) > 0; down++) {
-            const stairs = sdk.findNearbyLoc(/stairs|staircase|ladder/i, { reachable: true });
-            if (!stairs) break;
-            const opt = (stairs.optionsWithIndex ?? []).find((o: any) => /climb-down/i.test(o.text))?.opIndex ?? 1;
-            const res = await sdk.sendInteractLoc(stairs.x, stairs.z, (stairs as any).id, opt).catch(() => null);
-            console.log('[wf] climb down: ' + JSON.stringify({ loc: stairs.name, ok: (res as any)?.success, pos: pos(sdk) }));
-            await sdk.waitForTicks(6).catch(() => null);
-        }
+        // 1. get underground (routing is per-plane; see `toGroundFloor`).
+        await toGroundFloor(bot, sdk);
 
         if ((pos(sdk)?.z ?? 0) <= 6400) {
             const walk = await walkRoute(bot, sdk, LADDER, { preferDir: [-1, 0] });
             console.log('[wf] walk to cellar ladder: ' + JSON.stringify(walk));
+            if (!walk.ok) throw new Error(`cannot reach the cellar ladder from (${pos(sdk)?.x},${pos(sdk)?.z}): ${walk.message}`);
             dump(sdk, 'at-ladder');
             const ladder = sdk.findNearbyLoc(/^ladder$/i, { reachable: true });
             if (!ladder) throw new Error(`no ladder in view at (${pos(sdk)?.x},${pos(sdk)?.z})`);
@@ -430,6 +446,7 @@ await runScript(async ({ bot, sdk }) => {
         //
         // Betty (3012,3259) sells air/water/earth at 4 gp; the Khazard General Store (2641,3171)
         // sells rope at 25 gp. Coins come from the bank.
+        await toGroundFloor(bot, sdk);
         const WANT_RUNES = process.env.RUNES !== '0';
         const RUNE_NEED: Array<[RegExp, string]> = [
             [/^air rune$/i, 'air'],
@@ -439,8 +456,9 @@ await runScript(async ({ bot, sdk }) => {
         const NEED = 6;
         const have = (re: RegExp) => countItem(sdk, re);
 
-        // Rope first: it is the item that gates the whole route.
-        if (!hasItem(sdk, /^rope$/i)) {
+        // Rope first: it is the item that gates the whole route (ROPE=0 buys only the net, for an
+        // account that needs to fish before it can afford either).
+        if (!hasItem(sdk, /^rope$/i) && process.env.ROPE !== '0') {
             const walked = await walkRoute(bot, sdk, { x: 2641, z: 3171 });
             console.log('[wf] walk to the Khazard store: ' + JSON.stringify(walked));
             const keeper = sdk.findNearbyNpc(/shop keeper|shopkeeper/i, { reachable: true });
@@ -467,7 +485,9 @@ await runScript(async ({ bot, sdk }) => {
         }
 
         if (!WANT_RUNES) {
-            console.log('[wf] RUNES=0: keeping the pack light (' + JSON.stringify({ rope: hasItem(sdk, /^rope$/i), net: hasItem(sdk, /net/i) }) + ')');
+            const have = { rope: hasItem(sdk, /^rope$/i), net: hasItem(sdk, /net/i) };
+            console.log('[wf] RUNES=0: keeping the pack light (' + JSON.stringify(have) + ')');
+            if (!have.net) throw new Error('no fishing net after the shop trip — food cannot be made');
             return;
         }
 
@@ -509,6 +529,7 @@ await runScript(async ({ bot, sdk }) => {
         const INTERIOR_Z = 9861;
 
         if (!sdk.getState()?.inGame) throw new Error('not in game');
+        await toGroundFloor(bot, sdk);
         if (!hasItem(sdk, /^rope$/i)) throw new Error('no rope — run STAGE=supplies');
         if (!hasItem(sdk, /glarial's amulet/i)) throw new Error("no Glarial's amulet — run STAGE=tomb");
 
@@ -828,7 +849,8 @@ await runScript(async ({ bot, sdk }) => {
         const COFFIN = { x: 2542, z: 9811 };
         const CHEST = { x: 2530, z: 9844 };
         const PEBBLE = /glarial's pebble/i;
-        const FORBIDDEN = /axe|pickaxe|knife|dagger|sword|scimitar|mace|hammer|staff|spear|halberd|javelin|dart|arrow|bow|rune|log|leather|needle|thread|armour|chain|plate|helm|shield|cape|kite|med helm|clue|scroll/i;
+        // The proc's own list, minus the log-pattern overlap handled by DISPOSABLE below.
+        const FORBIDDEN = /axe|pickaxe|knife|dagger|sword|scimitar|mace|hammer|staff|spear|halberd|javelin|dart|arrow|bow|rune|logs?$|leather|needle|thread|armour|chain|plate|helm|shield|cape|kite|clue|scroll/i;
 
         if (!sdk.getState()?.inGame) throw new Error('not in game');
         if (!hasItem(sdk, PEBBLE)) throw new Error("no Glarial's pebble — run STAGE=golrie first");
@@ -848,6 +870,32 @@ await runScript(async ({ bot, sdk }) => {
                 const res = await sdk.sendInteractLoc(ladder.x, ladder.z, (ladder as any).id, opt).catch(() => null);
                 await sdk.waitForTicks(6).catch(() => null);
                 console.log('[wf] climb up: ' + JSON.stringify({ loc: ladder.name, ok: (res as any)?.success, pos: pos(sdk) }));
+            }
+
+            // Junk that the tomb refuses is cheaper to DROP than to bank: a bank trip from the
+            // tombstone is 782 tiles through White-wolf and highwayman country (measured), and a
+            // fresh account picks up logs on the way. Only obvious junk is dropped — anything else
+            // still needs a bank, because guessing wrong loses a weapon.
+            const DISPOSABLE = /logs$|^raw\b|^bones?$|^ashes$/i;
+            for (let i = 0; i < 8; i++) {
+                const drop = (sdk.getState()?.inventory ?? []).find((it: any) => DISPOSABLE.test(it.name));
+                if (!drop) break;
+                await sdk.sendDropItem((drop as any).slot).catch(() => null);
+                await sdk.waitForTicks(1).catch(() => null);
+                console.log('[wf] dropped ' + drop.name + ' (the tomb refuses it)');
+            }
+
+            // Explicit dead weight (a bow with no arrows, a spare axe) can be dropped rather than
+            // carried 780 tiles to a bank: DROP="Longbow,Bronze axe".
+            for (const pattern of (process.env.DROP ?? '').split(',').map(v => v.trim()).filter(Boolean)) {
+                const re = new RegExp(`^${pattern}$`, 'i');
+                for (let i = 0; i < 6; i++) {
+                    const item = (sdk.getState()?.inventory ?? []).find((it: any) => re.test(it.name));
+                    if (!item) break;
+                    await sdk.sendDropItem((item as any).slot).catch(() => null);
+                    await sdk.waitForTicks(1).catch(() => null);
+                    console.log('[wf] dropped ' + item.name + ' (DROP)');
+                }
             }
 
             const pack = (sdk.getState()?.inventory ?? []).map((i: any) => i.name);
@@ -910,16 +958,36 @@ await runScript(async ({ bot, sdk }) => {
             const coffin = liveLocAt(sdk, COFFIN, /tomb of glarial|coffin/i) ?? sdk.findNearbyLoc(/tomb of glarial|coffin/i, { reachable: true });
             if (coffin) {
                 const left = await sdk.sendInteractLoc(coffin.x, coffin.z, (coffin as any).id, 1).catch(() => null);
-                await sdk.waitForTicks(5).catch(() => null);
+                // The urn lands a beat after the message — sometimes a whole session later
+                // (published-state lag), so poll generously and accept message evidence as the
+                // fallback: a re-run of this stage picks up whatever is still missing.
+                for (let t = 0; t < 12 && !hasItem(sdk, /urn/i); t++) await sdk.waitForTicks(1).catch(() => null);
                 console.log('[wf] coffin: ' + JSON.stringify({ ok: (left as any)?.success, urn: hasItem(sdk, /urn/i), msgs: recentMessages(sdk, 3) }));
             }
+        }
+
+        // Leave the tomb before ending the session: the landing tile has a zombie, a moss giant
+        // and a skeleton on it, and a batch that logs out standing in that room dies to the next
+        // interact (w19 lost the amulet, the urn and 648 coins this way one minute after a PASS).
+        if ((pos(sdk)?.z ?? 0) > 6400) {
+            for (let up = 0; up < 3 && (pos(sdk)?.z ?? 0) > 6400; up++) {
+                const ladder = sdk.findNearbyLoc(/ladder|staircase|stairs/i, { reachable: true });
+                if (!ladder) break;
+                const opt = (ladder.optionsWithIndex ?? []).find((o: any) => /climb-up/i.test(o.text))?.opIndex ?? 1;
+                await sdk.sendInteractLoc(ladder.x, ladder.z, (ladder as any).id, opt).catch(() => null);
+                await sdk.waitForTicks(8).catch(() => null);
+            }
+            console.log('[wf] left the tomb: ' + JSON.stringify(pos(sdk)));
         }
 
         dump(sdk, 'after-tomb');
         const inv = (sdk.getState()?.inventory ?? []).map((i: any) => i.name);
         console.log('[wf] RESULT urn=' + JSON.stringify(hasItem(sdk, /urn/i)) +
             ' amulet=' + JSON.stringify(hasItem(sdk, /amulet/i)) + ' pack=' + JSON.stringify(inv));
-        if (!hasItem(sdk, /urn/i) || !hasItem(sdk, /amulet/i)) throw new Error(`tomb incomplete: urn=${hasItem(sdk, /urn/i)} amulet=${hasItem(sdk, /amulet/i)}`);
+        const urnEvidence = hasItem(sdk, /urn/i) || recentMessages(sdk, 6).some(m => /urn full of ashes/i.test(m));
+        if (!urnEvidence || !hasItem(sdk, /amulet/i)) {
+            throw new Error(`tomb incomplete: urn=${urnEvidence} amulet=${hasItem(sdk, /amulet/i)} — re-run STAGE=tomb (it skips what is already held)`);
+        }
     }
 
     if (STAGE === 'escape') {
@@ -938,8 +1006,25 @@ await runScript(async ({ bot, sdk }) => {
             console.log('[wf] swim: ' + JSON.stringify(res));
             await sdk.waitForTicks(25).catch(() => null);
         }
+        // The rock's "Swim to" needs the island's zone; from the ledge the only way off is the
+        // dead tree's op1 ("Climb") — the *fail* path, which tumbles the player over the waterfall
+        // to the fail coord for 8 damage. Reliable, and better than being stranded in a pocket.
+        const mainland = () => {
+            const p = pos(sdk);
+            return !!p && (p.z < 3455 || p.x > 2525);
+        };
+        if (!mainland()) {
+            const tree = sdk.findNearbyLoc(/dead tree/i);
+            console.log('[wf] dead tree fallback: ' + JSON.stringify(tree ? { x: tree.x, z: tree.z } : null));
+            if (tree) {
+                const opt = (tree.optionsWithIndex ?? []).find((o: any) => /climb/i.test(o.text))?.opIndex ?? 1;
+                const tumble = await sdk.sendInteractLoc(tree.x, tree.z, (tree as any).id, opt).catch(() => null);
+                await sdk.waitForTicks(25).catch(() => null);
+                console.log('[wf] tumble: ' + JSON.stringify({ ok: (tumble as any)?.success, pos: pos(sdk) }));
+            }
+        }
         dump(sdk, 'after-escape');
-        console.log('[wf] escaped: ' + JSON.stringify({ from: before, to: pos(sdk) }));
+        console.log('[wf] escaped: ' + JSON.stringify({ from: before, to: pos(sdk), mainland: mainland() }));
     }
 
     if (STAGE === 'readbook') {
@@ -1070,9 +1155,16 @@ await runScript(async ({ bot, sdk }) => {
         console.log('[wf] bookcase row: ' + JSON.stringify(bookcase));
         const res = await bot.interactLoc(/^bookcase$/i, /search/i).catch((e: Error) => ({ success: false, message: e.message }));
         console.log('[wf] search: ' + JSON.stringify(res));
-        await sdk.waitForTicks(5).catch(() => null);
+        // The book arrives a tick *after* the message ("You find a book named 'Book on Baxtorian'").
+        for (let t = 0; t < 8 && !sdk.findInventoryItem(/baxtorian/i); t++) await sdk.waitForTicks(1);
         dump(sdk, 'after-search');
         const book = sdk.findInventoryItem(/baxtorian/i);
+        if (!book) {
+            // "You find nothing of interest" here means the quest is still at stage 1 (Almera or the
+            // raft/Hudon step did not land) — the stage-4 crate will refuse for the same reason, so
+            // fail at the cause instead of 20 minutes downstream.
+            throw new Error(`no Book on Baxtorian after searching the bookcase: ${recentMessages(sdk, 3).join(' | ')}`);
+        }
         if (book) {
             console.log('[wf] book in pack: ' + book.name);
             const use = await sdk.sendUseItem(book.slot).catch((e: Error) => ({ success: false, message: String(e) }));
