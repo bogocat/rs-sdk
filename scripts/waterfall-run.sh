@@ -43,7 +43,7 @@ export RS_BOT_ENV="$ROOT/bots/$BOT/bot.local.env"
 
 FROM=${FROM:-prep}
 SKIP_PREP=${SKIP_PREP:-0}
-STAGES=(start raft escape book supplies food golrie bank tomb surface supplies2 enter pillars)
+STAGES=(start raft escape book supplies food pray golrie pray2 bank tomb surface supplies2 enter pillars)
 if [ "$SKIP_PREP" != "1" ]; then STAGES=(prep "${STAGES[@]}"); fi
 
 # Skip everything before $FROM.
@@ -131,6 +131,21 @@ for stage in "${STAGES[@]}"; do
     food)
         hp=$(state 'lv.get("Hitpoints") or 10')
         run_stage food food.ts FOOD_TARGET=10 RAWS_PER_PASS=8 || echo "[wf-run] WARN food incomplete (continuing)"
+        ;;
+    pray)
+        # Protect from Melee before the dungeon legs. Needs Prayer 43 (The Restless Ghost gives 47);
+        # it sets incoming melee damage to 0 and lasts ~39 s per charge, which is longer than any
+        # crossing here. Skipped quietly when the account has not done the Ghost quest.
+        if [ "$(state 'lv.get("Prayer") or 1')" -ge 43 ]; then
+            run_stage pray pray.ts MODE=both || echo "[wf-run] WARN prayer not up (continuing — HP guard is the fallback)"
+        else
+            echo "[wf-run] pray skipped (Prayer $(state 'lv.get("Prayer") or 1') < 43; run quest_ghost.ts first)"
+        fi
+        ;;
+    pray2)
+        if [ "$(state 'lv.get("Prayer") or 1')" -ge 43 ]; then
+            run_stage pray-again pray.ts MODE=both || echo "[wf-run] WARN prayer not up before the tomb"
+        fi
         ;;
     golrie)    run_stage golrie waterfall.ts STAGE=golrie || exit 1 ;;
     bank)

@@ -1366,3 +1366,23 @@ stage: the rooms are joined by *keyed* doors, which no generic ladder walk can c
 **Still trapped:** `w06` sits on one tile of the waterfall ledge (2511,3463) that cannot reach the
 dead tree (2512,3465) or the crossing rock — `reachable: false`, `No path ... no waypoints`. The
 rope-on-tree teleport lands elsewhere; that one tile is a genuine pocket. Filed.
+
+## 2026-12-01 (breadth) — two level-10 accounts nearly doubled their total level in ten minutes
+
+Ran `combat.ts COMBAT_PUMP=strength` on `w21` and `w22` in parallel while the routing/prayer work was
+going on. Both started at total level 103 with 10 HP and one skill touched:
+
+| bot | before | after | 10-minute session |
+| --- | --- | --- | --- |
+| w21 | total 103, HP 10, Str 1 | **total 199**, HP 46, Str 61 | 204 kills, 16.7 xp/tick |
+| w22 | total 103, HP 10, Str 1 | **total 183**, HP 38, Str 53 | 213 kills, 9.3 xp/tick |
+
+That is the breadth argument in one line: the *first* Strength levels are nearly free, and they also
+buy the Hitpoints that make every dungeon survivable. Filed #37 to make this a plan rather than an
+ad-hoc run.
+
+**A bug the parallel run exposed:** `combat.ts` picked the nearest name-matched target without
+checking the client's own approach check, so both bots spent part of the session dispatching at
+Lumbridge's ducks behind a fence — "Path to ... stops 3 tiles short (locked door or separate room?)",
+which reads as broken combat and trains nothing. It now prefers `reachable !== false` and only falls
+back to an unreachable target when there is nothing else.

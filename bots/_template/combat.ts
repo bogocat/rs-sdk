@@ -87,9 +87,14 @@ await runScript(async ({ bot, sdk }) => {
             }
         }
 
-        const target = (st.nearbyNpcs ?? [])
-            .filter((n: any) => TARGETS.test(n.name))
-            .sort((a: any, b: any) => a.distance - b.distance)[0];
+        // Reachability first: Lumbridge's ducks sit behind a fence, so a nearest-first pick spends
+        // the session dispatching at a target the client refuses to path to ("stops 3 tiles short at
+        // ... locked door or separate room"), which reads as broken combat and trains nothing
+        // (w21/w22, 2026-12-01). `reachable` is the client's own approach check.
+        const candidates = (st.nearbyNpcs ?? []).filter((n: any) => TARGETS.test(n.name));
+        const target =
+            candidates.filter((n: any) => n.reachable !== false).sort((a: any, b: any) => a.distance - b.distance)[0] ??
+            candidates.sort((a: any, b: any) => a.distance - b.distance)[0];
         if (!target) {
             // Nothing to hit: shuffle within the hunting ground rather than standing still.
             await bot.walkTo(HUNT.x, HUNT.z, 8, { timeout: 20_000 }).catch(() => {});
