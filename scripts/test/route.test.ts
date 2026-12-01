@@ -12,6 +12,7 @@
 import { describe, expect, test } from 'bun:test';
 
 import { approachCandidates, canStep, findRoute, reachableRegion, toWaypoints, walkable } from '../lib/route';
+import { avoidTiles, hostilesNear, hostileSpawns } from '../lib/hostiles';
 
 const LUMBRIDGE = { x: 3222, z: 3218, level: 0 };
 
@@ -133,5 +134,67 @@ describe('routes that do not exist, and why', () => {
         );
         expect(dungeon.ok).toBe(true);
         expect(dungeon.tiles).toBeLessThan(60);
+    });
+});
+
+describe('hostile awareness (danger as a price, not a wall)', () => {
+    test('the index knows which NPCs initiate, and how far they look', () => {
+        const all = hostileSpawns();
+        expect(all.length).toBeGreaterThan(2000);
+        // A fire giant's row: huntrange 2, huntmode cowardly (which *does* hunt players — every
+        // hunt config except type=obj/scenery has type=player).
+        const giants = all.filter(s => s.debug === 'firegiant');
+        expect(giants.length).toBeGreaterThan(0);
+        expect(giants[0]!.huntrange).toBe(2);
+        expect(giants[0]!.huntmode).toBe('cowardly');
+    });
+
+    test('nothing initiates in the middle of Lumbridge', () => {
+        expect(hostilesNear({ x: 3222, z: 3218 }, 8)).toHaveLength(0);
+    });
+
+    test('the danger field is built around the spawn, sized by huntrange', () => {
+        const giants = hostilesNear({ x: 2570, z: 9890 }, 12);
+        expect(giants.length).toBeGreaterThan(3);
+        const avoid = avoidTiles({ x: 2570, z: 9890 }, 12, { padding: 0 });
+        const g = giants[0]!;
+        expect(avoid.has(`${g.x},${g.z}`)).toBe(true);
+        expect(avoid.has(`${g.x + g.huntrange},${g.z}`)).toBe(true);
+        expect(avoid.has(`${g.x + g.huntrange + 1},${g.z}`)).toBe(false);
+    });
+
+    test('pricing danger shortens exposure on the White Wolf pass for a modest detour', () => {
+        // The leg that killed w19: tombstone -> Port Sarim, 688 tiles, 19 hostile spawns within 2.
+        const from = { x: 2558, z: 3444, level: 0 };
+        const to = { x: 3012, z: 3262, level: 0 };
+        const plain = findRoute(from, to, { radius: 900 });
+        const avoid = avoidTiles(from, 900, { padding: 0, keepOpen: [{ ...from, r: 1 }, { ...to, r: 2 }] });
+        const safe = findRoute(from, to, { radius: 900, avoid });
+        expect(plain.ok).toBe(true);
+        expect(safe.ok).toBe(true);
+        const exposure = (path: Array<{ x: number; z: number }>) =>
+            path.filter(p => avoid.has(`${p.x},${p.z}`)).length;
+        // Measured 2026-12-01: 49 danger tiles -> 5, for +104 tiles (688 -> 792).
+        expect(safe.dangerTiles).toBe(exposure(safe.path));
+        expect(safe.dangerTiles!).toBeLessThanOrEqual(exposure(plain.path) / 4);
+        expect(safe.tiles).toBeLessThan(plain.tiles * 1.5);
+    });
+
+    test('pricing danger can find a clean route where a partial one exists', () => {
+        const from = { x: 2554, z: 9844, level: 0 };   // Glarial's tomb landing
+        const to = { x: 2530, z: 9844, level: 0 };     // the chest
+        const avoid = avoidTiles(from, 80, { padding: 0, keepOpen: [{ ...from, r: 1 }] });
+        const safe = findRoute(from, to, { radius: 120, avoid });
+        expect(safe.ok).toBe(true);
+        expect(safe.dangerTiles).toBe(0);
+    });
+
+    test('without a danger field nothing changes', () => {
+        const from = { x: 3222, z: 3218, level: 0 };
+        const to = { x: 3091, z: 3243, level: 0 };
+        const plain = findRoute(from, to, { radius: 400 });
+        const withEmpty = findRoute(from, to, { radius: 400, avoid: new Set() });
+        expect(withEmpty.tiles).toBe(plain.tiles);
+        expect(withEmpty.dangerTiles).toBe(0);
     });
 });

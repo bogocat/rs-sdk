@@ -62,6 +62,39 @@ the boundary. An empty list is a strong claim: **the entrance is not a walking r
 so look for a teleport or telejump handler in `server/content/scripts/**` instead. That is how the
 gnome "maze" resolved — no seam locs at all, and the way in is a cellar ladder 250 tiles south.
 
+## Hostile awareness — danger as a price, not a wall
+
+`world-index.ts` now carries every NPC's `huntmode` and `huntrange` from the server configs, and
+`huntmode` is the honest test for "will this attack me": every hunt behaviour except `type=obj` and
+`type=scenery` (50 of 53) has `type=player`. 3,315 of the 8,142 spawns qualify, each with a sight
+radius of 1–5 tiles.
+
+```bash
+bun scripts/route.ts 2558 3444 3012 3262 --radius 900 --avoid-hostiles
+bun scripts/route.ts 2570 9890 2570 9890 --hostiles 20   # what can attack me here, and how far
+```
+
+```ts
+const avoid = avoidTiles(from, radius, { keepOpen: [{ ...from, r: 1 }, { ...to, r: 2 }] });
+findRoute(from, to, { radius, avoid });   // dangerTiles / detourCost / detoured in the result
+```
+
+Danger is charged **25 tiles of walking per danger tile** rather than blocked, and that distinction
+was measured rather than assumed: blocking every dangerous tile finds *no route* in the White Wolf
+pass and in the fire-giant room (the field covers 8–37% of the room and the pass is the only
+corridor), so a blocking implementation silently falls back to the same path — a feature that looks
+shipped and changes nothing. Pricing degrades gracefully instead:
+
+| leg | plain | priced | danger tiles |
+| --- | --- | --- | --- |
+| tombstone → Port Sarim (the leg that killed w19 twice) | 688 tiles | 792 tiles | **49 → 5** |
+| Glarial's tomb landing → chest | 25 tiles | 27 tiles | **5 → 0** |
+| golrie landing → gate | 35 tiles | 35 tiles | already 0 |
+
+`walkRoute` builds the field once per journey and prices it by default (`ROUTE_AVOID=0` turns it
+off). It logs any route that still crosses danger, because that is the signal to mitigate rather
+than detour.
+
 ## In a bot program
 
 ```typescript

@@ -26,6 +26,7 @@
 //               how a non-walking entrance (squeeze-through, ladder, telejump) shows up.
 
 import { findRoute, reachableRegion, canStep, walkable, ensureCollision, type Tile } from './lib/route';
+import { avoidTiles, hostilesNear, describe } from './lib/hostiles';
 import { findPlaced, type Placed } from './world-index';
 
 const MOVEMENT_OPS = /open|squeeze|enter|climb|swim|teleport|search|pass|through|descend|ascend/i;
@@ -41,6 +42,9 @@ function usage(): never {
             '  --json           machine-readable output',
             '  --path           print every tile of the path, not just the corners',
             '  --prefer N,E,S,W approach a blocked destination from this side first (forceapproach)',
+            '  --avoid-hostiles [N]  route around every tile within N of a hostile spawn (default 0 =',
+            '                   its own huntrange). Falls back to the direct route when no safe one exists',
+            '  --hostiles N     list hostile spawns within N tiles of the source and exit',
             '  --frontier       on failure, list locs with movement ops on the sealed seam',
             '  --explain        always print the region summary',
         ].join('\n'),
@@ -69,6 +73,22 @@ const json = flag('--json');
 const showPath = flag('--path');
 const frontier = flag('--frontier');
 const explain = flag('--explain');
+// --avoid-hostiles takes an OPTIONAL number, so it cannot use opt() (which would eat the next arg)
+let avoidPadding: number | null = null;
+{
+    const i = argv.indexOf('--avoid-hostiles');
+    if (i !== -1) {
+        argv.splice(i, 1);
+        const next = argv[i];
+        if (next !== undefined && /^-?\d+$/.test(next)) {
+            avoidPadding = Number(next);
+            argv.splice(i, 1);
+        } else {
+            avoidPadding = 0;
+        }
+    }
+}
+const hostilesRadius = opt('--hostiles', -1);
 const level = opt('--level', 0);
 const radius = opt('--radius', 400);
 const approach = opt('--approach', 4);
@@ -95,12 +115,26 @@ if (nums.length !== 4) usage();
 const from: Tile = { x: nums[0]!, z: nums[1]!, level };
 const to: Tile = { x: nums[2]!, z: nums[3]!, level };
 
+if (hostilesRadius > 0) {
+    const list = hostilesNear({ x: from.x, z: from.z }, hostilesRadius, level);
+    console.log(`hostile spawns within ${hostilesRadius} of (${from.x},${from.z}) level ${level}: ${list.length}`);
+    for (const spawn of list.slice(0, 40)) console.log('  ' + describe(spawn));
+    if (list.length > 40) console.log(`  … ${list.length - 40} more`);
+    process.exit(0);
+}
+
 ensureCollision();
+const avoid = avoidPadding === null ? undefined : avoidTiles(from, radius, {
+    padding: avoidPadding,
+    level,
+    keepOpen: [{ ...from, r: 1 }, { ...to, r: 2 }],
+});
 const result = findRoute(from, to, {
     radius,
     approachRadius: approach,
     explain,
     preferDir: preferArg ?? undefined,
+    avoid,
 });
 
 /** Locs with movement ops that stand on the boundary of the source's reachable region. */
@@ -140,6 +174,10 @@ if (json) {
         to: result.to,
         target: result.target,
         adjusted: result.adjusted,
+        detoured: result.detoured,
+        detourCost: result.detourCost,
+        avoidFailed: result.avoidFailed,
+        dangerTiles: result.dangerTiles,
         tiles: result.tiles,
         waypoints: result.waypoints,
         region: result.region,
@@ -159,7 +197,14 @@ if (result.ok && result.target) {
         console.log(`  destination is ${destState}`);
         console.log(`  approach -> (${result.target.x},${result.target.z})  [interact from here, not from the loc tile]`);
     }
-    console.log(`  ${result.tiles} tiles, ${result.waypoints.length} waypoints`);
+    const avoidNote = !avoid
+        ? ''
+        : result.avoidFailed
+            ? `  [NO CLEAN ROUTE: every path crosses ${result.dangerTiles} danger tiles — the danger field saturates this corridor; mitigate, do not detour]`
+            : result.detoured
+                ? `  [detoured around hostiles: +${result.detourCost} tiles, ${result.dangerTiles} danger tiles]`
+                : `  [clean route: 0 danger tiles]`;
+    console.log(`  ${result.tiles} tiles, ${result.waypoints.length} waypoints` + avoidNote);
     for (const wp of result.waypoints) console.log(`    (${wp.x},${wp.z})`);
     if (showPath) {
         console.log(`  path: ${result.path.map(p => `${p.x},${p.z}`).join(' ')}`);

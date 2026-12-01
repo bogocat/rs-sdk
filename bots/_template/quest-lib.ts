@@ -6,6 +6,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs';
 import { dirname, join } from 'path';
 import { findRoute, type Tile } from '../../scripts/lib/route';
 import { eatUp } from './survival';
+import { avoidTiles } from '../../scripts/lib/hostiles';
 
 // Quest runner library (docs/HERO-QUESTS.md step 1).
 //
@@ -543,13 +544,39 @@ export async function walkRoute(
     bot: BotActions,
     sdk: BotSDK,
     to: { x: number; z: number },
-    opts: { level?: number; radius?: number; preferDir?: readonly [number, number]; legs?: number; timeout?: number } = {},
+    opts: {
+        level?: number;
+        radius?: number;
+        preferDir?: readonly [number, number];
+        legs?: number;
+        timeout?: number;
+        /**
+         * Price every tile inside a hostile NPC's sight radius as 25 tiles of walking (default on;
+         * `ROUTE_AVOID=0` disables it). Measured on the leg that killed w19 twice — tombstone to
+         * Port Sarim — this cuts danger-tile exposure from 49 to 5 for 104 extra tiles, and in
+         * Glarial's tomb from 5 to 0. It cannot remove exposure where the danger field covers the
+         * only corridor; it makes the cheap cases free and the expensive ones no worse.
+         */
+        avoidHostiles?: boolean;
+    } = {},
 ): Promise<{ ok: boolean; reached: { x: number; z: number }; waypoints: number; message?: string }> {
     const at = here(sdk);
     const level = opts.level ?? at.level;
     const radius = opts.radius ?? 900;
     const maxLegs = opts.legs ?? 40;
     let waypointsSeen = 0;
+
+    // One danger field for the whole journey, built once: the box that contains both ends plus a
+    // margin, with the start and the goal kept open (a dungeon landing is usually inside a spawn's
+    // sight radius, which would otherwise seal the bot in).
+    const wantAvoid = opts.avoidHostiles ?? process.env.ROUTE_AVOID !== '0';
+    const avoid = wantAvoid
+        ? avoidTiles(
+              { x: Math.round((at.x + to.x) / 2), z: Math.round((at.z + to.z) / 2) },
+              Math.max(Math.abs(at.x - to.x), Math.abs(at.z - to.z)) / 2 + 120,
+              { level, keepOpen: [{ ...at, r: 1 }, { ...to, r: 2 }] },
+          )
+        : undefined;
 
     for (let leg = 0; leg < maxLegs; leg++) {
         // Eat before each leg. The long walks in this world cross wolf and highwayman country
@@ -561,8 +588,12 @@ export async function walkRoute(
         const route = findRoute(
             { x: from.x, z: from.z, level },
             { x: to.x, z: to.z, level },
-            { radius, preferDir: opts.preferDir },
+            { radius, preferDir: opts.preferDir, avoid },
         );
+        if (route.dangerTiles !== undefined && route.dangerTiles > 0) {
+            console.log(`[walkRoute] route to (${to.x},${to.z}): ${route.tiles} tiles, ` +
+                `${route.dangerTiles} danger tile(s)${route.detoured ? ` (+${route.detourCost} for the detour)` : ''}`);
+        }
         if (!route.ok || !route.target) {
             return { ok: false, reached: from, waypoints: waypointsSeen, message: route.reason ?? 'no route' };
         }

@@ -41,7 +41,7 @@ import { join, dirname } from 'path';
 const ROOT = join(import.meta.dir, '..');
 const CONTENT = join(ROOT, 'server', 'content');
 const CACHE = join(ROOT, 'runs', 'world-index.json');
-const INDEX_VERSION = 1;
+const INDEX_VERSION = 2; // v2: NPC huntmode/huntrange
 
 export type PlacedType = 'loc' | 'npc' | 'obj';
 
@@ -56,9 +56,18 @@ export type Placed = {
     level: number;
     /** obj: stack count; loc: shape. */
     extra?: number;
+    /**
+     * NPCs only: how the NPC decides to hunt players (`huntmode`) and how far it looks
+     * (`huntrange`, in tiles). `huntmode=null` means the config sets none and the NPC never
+     * initiates; any huntmode whose `find_newmode` is `opplayer*` does. This is the difference
+     * between "there is a wolf there" and "that wolf will attack me from 2 tiles", and routing
+     * needs the second.
+     */
+    huntmode?: string | null;
+    huntrange?: number;
 };
 
-type Def = { name: string | null; ops: string[] };
+type Def = { name: string | null; ops: string[]; huntmode?: string | null; huntrange?: number };
 type IndexFile = { version: number; builtAt: string; sourceMtime: number; rows: Placed[] };
 
 function walk(dir: string, ext: string, out: string[] = []): string[] {
@@ -99,6 +108,8 @@ function readDefs(type: PlacedType): Map<string, Def> {
             }
             if (!cur) continue;
             if (line.startsWith('name=')) cur.name = line.slice(5);
+            if (line.startsWith('huntmode=')) cur.huntmode = line.slice(9);
+            if (line.startsWith('huntrange=')) cur.huntrange = Number(line.slice(10));
             const op = /^(?:op|iop)(\d)=(.+)$/.exec(line);
             if (op && type !== 'obj') cur.ops[Number(op[1]) - 1] = op[2]!;
             // ground-item ops are what matter for map objs (Take is implicit)
@@ -152,6 +163,9 @@ export function buildWorldIndex(): IndexFile {
                 x: bx + Number(m[2]),
                 z: bz + Number(m[3]),
                 ...(m[5] !== undefined ? { extra: Number(m[5]) } : {}),
+                ...(type === 'npc'
+                    ? { huntmode: def?.huntmode ?? null, huntrange: def?.huntrange ?? 1 }
+                    : {}),
             });
         }
     }

@@ -1288,3 +1288,36 @@ out-healing it.
    out-eat one — you need the fight to end or the damage to be nullified. Against hobgoblins and
    zombies (2.5-3.2 dmg/s) food is exactly what keeps an account alive, at ~2 shrimp per hit taken.
    Several of the deaths above had `food 0`, which is a planning bug, not a balance problem.
+
+## 2026-12-01 — hostile-aware routing: danger must be *priced*, not blocked
+
+The previous entry concluded "better pathing would avoid most fights". Testing that turned up a bug
+in my own first attempt, and then vindicated the idea.
+
+The world index now carries each NPC's `huntmode` and `huntrange` from the server configs. The
+honest test for "will this attack me" is `huntmode != null`: every hunt behaviour in
+`_unpack/225/all.hunt` except two (`type=obj`, `type=scenery`) has `type=player`, so 3,315 of the
+8,142 spawns initiate combat, each with a sight radius of 1-5 tiles.
+
+**First attempt — block the danger tiles — measurably did nothing.** Covering every tile inside a
+spawn's `huntrange` takes 8-37% of the walkable area in the rooms we care about and ~25% of the
+White Wolf pass, which is enough to disconnect the corridor: the safe search finds *no route*, the
+code falls back to the direct one, and the feature ships as a no-op with a reassuring log line.
+That is the "unsupported assertion" shape again — a check (safe route found?) that could not
+distinguish "no danger here" from "no route here".
+
+**Second attempt — price danger at 25 tiles per danger tile (Dijkstra)** — works:
+
+| leg | plain | priced | danger tiles |
+| --- | --- | --- | --- |
+| tombstone → Port Sarim (killed w19 twice) | 688 | 792 (+15%) | **49 → 5** |
+| Glarial's tomb landing → chest | 25 | 27 | **5 → 0** |
+| golrie landing → gate | 35 | 35 | 0 → 0 |
+
+`walkRoute` now builds the field once per journey and prices it by default (`ROUTE_AVOID=0` opts
+out); it logs any route that still crosses danger, which is the signal to mitigate (prayer, food,
+HP) rather than detour. A plain BFS is kept as the unpriced fast path — a heap-based Dijkstra is
+~3x slower and was tripping the tests' 5 s timeout on unreachable searches.
+
+New CLI: `--avoid-hostiles [padding]` and `--hostiles N` ("what can attack me within N tiles of
+here, with reach").
