@@ -657,6 +657,84 @@ await runScript(async ({ bot, sdk }) => {
         }));
     }
 
+    if (STAGE === 'leave') {
+        // Escape hatch: get out of wherever the waterfall chain left the bot, whatever stage it is
+        // at. The rooms are sealed from each other (the pillar room, the raised room, the entry and
+        // the fire-giant corridor are four regions joined by keyed doors), so a generic
+        // "walk to the nearest ladder" cannot do it — `surface.ts` tried and failed at the door.
+        if (!sdk.getState()?.inGame) throw new Error('not in game');
+        const pos0 = pos(sdk)!;
+        const underground = (pos0.z ?? 0) > 6400;
+        console.log('[wf] leave from ' + JSON.stringify(pos0) + ' underground=' + underground);
+
+        const useKey = async (x: number, z: number): Promise<boolean> => {
+            const key = sdk.findInventoryItem(/^a key$|large key/i);
+            if (!key) return false;
+            const res = await sdk.sendUseItemOnLoc(key.slot, x, z, 2002).catch(() => null);
+            await sdk.waitForTicks(5).catch(() => null);
+            console.log(`[wf] key on door (${x},${z}): ` + JSON.stringify({ ok: (res as any)?.success, pos: pos(sdk) }));
+            return !!(res as any)?.success;
+        };
+
+        // In a basement: the pillar rooms first (keyed doors north), then the tomb/golrie ladders.
+        if (underground) {
+            const z = pos0.z;
+            if (z >= 9890 && z <= 9935) {
+                // pillar / raised rooms -> door #2002 (2568,9893) -> entry door #2000 -> ledge
+                for (let i = 0; i < 3; i++) {
+                    const at = pos(sdk)!;
+                    if (Math.abs(at.z - 9861) < 6) break;
+                    await bot.walkTo(2568, 9894, 1, { timeout: 40_000 }).catch(() => null);
+                    if (!(await useKey(2568, 9893))) {
+                        await bot.interactLoc(/^door$/i, /open/i).catch(() => null);
+                        await sdk.waitForTicks(4).catch(() => null);
+                    }
+                    await bot.walkTo(2575, 9862, 1, { timeout: 40_000 }).catch(() => null);
+                }
+            }
+            if ((pos(sdk)?.z ?? 0) > 9860) {
+                // still in the waterfall interior: the entry door teleports to the ledge
+                await sdk.sendInteractLoc(2575, 9861, 2000, 1).catch(() => null);
+                await sdk.waitForTicks(10).catch(() => null);
+                console.log('[wf] interior door -> ' + JSON.stringify(pos(sdk)));
+            }
+            if ((pos(sdk)?.z ?? 0) > 6400) {
+                // tomb (z~9844) or golrie's chamber (z~9556): nearest reachable Climb-up
+                for (let i = 0; i < 3 && (pos(sdk)?.z ?? 0) > 6400; i++) {
+                    const gate = sdk.findNearbyLoc(/door|gate/i, { reachable: true });
+                    if (gate) {
+                        const opt = (gate.optionsWithIndex ?? []).find((o: any) => /open/i.test(o.text))?.opIndex ?? 1;
+                        await sdk.sendInteractLoc(gate.x, gate.z, (gate as any).id, opt).catch(() => null);
+                        await sdk.waitForTicks(4).catch(() => null);
+                    }
+                    const ladder = sdk.findNearbyLoc(/ladder|staircase|stairs/i, { reachable: true });
+                    if (!ladder) {
+                        // walk to the known ladders for these two basements
+                        for (const target of [{ x: 2556, z: 9844 }, { x: 2533, z: 9556 }]) {
+                            const w = await walkRoute(bot, sdk, target).catch(() => null);
+                            if (w?.ok) break;
+                        }
+                        continue;
+                    }
+                    const up = (ladder.optionsWithIndex ?? []).find((o: any) => /climb-up/i.test(o.text))?.opIndex ?? 1;
+                    await sdk.sendInteractLoc(ladder.x, ladder.z, (ladder as any).id, up).catch(() => null);
+                    await sdk.waitForTicks(8).catch(() => null);
+                }
+            }
+        }
+
+        // On the ledge (the only other place the chain parks a bot): dead tree -> the fail coord.
+        const end = pos(sdk)!;
+        if (end.z < 3460 && end.z > 3450) {
+            const tree = sdk.findNearbyLoc(/dead tree/i);
+            if (tree) {
+                await sdk.sendInteractLoc(tree.x, tree.z, (tree as any).id, 1).catch(() => null);
+                await sdk.waitForTicks(20).catch(() => null);
+            }
+        }
+        console.log('[wf] RESULT leave: ' + JSON.stringify(pos(sdk)) + ' surfaced=' + ((pos(sdk)?.z ?? 0) <= 6400));
+    }
+
     if (STAGE === 'pillars') {
         // The last room: crate -> key -> the puzzle-room door -> 6 pillars x 3 rune types ->
         // the amulet on the Statue of Glarial -> the urn on the Chalice of Eternity.
@@ -1016,11 +1094,14 @@ await runScript(async ({ bot, sdk }) => {
         if (!mainland()) {
             const tree = sdk.findNearbyLoc(/dead tree/i);
             console.log('[wf] dead tree fallback: ' + JSON.stringify(tree ? { x: tree.x, z: tree.z } : null));
-            if (tree) {
+            // Stand ON the tree's south tile first: a dispatch from 2 tiles away is accepted by the
+            // SDK and never reaches the server (the client's approach check refuses, silently).
+            for (let attempt = 1; tree && attempt <= 3 && !mainland(); attempt++) {
+                await bot.walkTo(tree.x, tree.z + 1, 0, { timeout: 20_000 }).catch(() => null);
                 const opt = (tree.optionsWithIndex ?? []).find((o: any) => /climb/i.test(o.text))?.opIndex ?? 1;
                 const tumble = await sdk.sendInteractLoc(tree.x, tree.z, (tree as any).id, opt).catch(() => null);
                 await sdk.waitForTicks(25).catch(() => null);
-                console.log('[wf] tumble: ' + JSON.stringify({ ok: (tumble as any)?.success, pos: pos(sdk) }));
+                console.log(`[wf] tumble ${attempt}: ` + JSON.stringify({ ok: (tumble as any)?.success, pos: pos(sdk), mainland: mainland() }));
             }
         }
         dump(sdk, 'after-escape');

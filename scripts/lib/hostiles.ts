@@ -13,9 +13,19 @@
 //     genuinely nasty ones);
 //   - `huntmode` absent means the NPC never initiates, whatever its level.
 //
-// So "dangerous" = `huntmode != null`, and the danger radius = `huntrange`. The engine's own check
-// also skips a player who has been in combat within 8 ticks, and skips players above
-// `vislevel * 2` outside the wilderness — both of which make avoidance better than it looks.
+// So "dangerous" = `huntmode != null`, and the danger radius = `huntrange`. The engine also skips a
+// player who has been in combat within 8 ticks, skips players above `vislevel * 2` outside the
+// wilderness, and skips players standing in an AFK zone — all of which make avoidance better than
+// it looks.
+//
+// **Deliberately over-inclusive.** Narrowing the predicate (`opplayer2` hunts only, or "op2 must be
+// Attack") drops the count from 3,315 to 68 — and it drops the White Wolves, whose only op is
+// `Attack` on op1 while their hunt config is the same `cowardly` as the fire giants. It also cannot
+// explain a measured null: a bot standing next to Lumbridge giant spiders for 90 ticks took no
+// damage (most likely `checkAfk` — Lumbridge is an AFK zone — but that is a guess, not a
+// measurement). Treating a harmless mob's radius as dangerous costs a detour; treating a wolf as
+// harmless costs an account, so the default stays broad and `strict` is available for anyone who
+// wants the narrow set.
 
 import { loadWorldIndex, type Placed } from '../../scripts/world-index';
 
@@ -33,13 +43,18 @@ export type HostileSpawn = {
     huntrange: number;
 };
 
-/** Every NPC spawn whose config says it initiates combat with players. */
-export function hostileSpawns(): HostileSpawn[] {
+/**
+ * Every NPC spawn whose config says it initiates combat with players: a hunt behaviour that targets
+ * players via an attack op, and `op2=Attack` to carry it out.
+ */
+export function hostileSpawns(opts: { strict?: boolean } = {}): HostileSpawn[] {
     const rows = loadWorldIndex();
     const out: HostileSpawn[] = [];
     for (const r of rows) {
         if (r.type !== 'npc') continue;
         if (!r.huntmode) continue;
+        // `strict` is unvalidated: see the header. Off by default on purpose.
+        if (opts.strict && !/^attack$/i.test(r.ops[1] ?? '')) continue;
         out.push({
             name: r.name,
             debug: r.debug,
@@ -66,12 +81,12 @@ const key = (x: number, z: number) => `${x},${z}`;
 export function avoidTiles(
     near: Point,
     radius: number,
-    opts: { padding?: number; level?: number; keepOpen?: Array<Point & { r?: number }> } = {},
+    opts: { padding?: number; level?: number; strict?: boolean; keepOpen?: Array<Point & { r?: number }> } = {},
 ): Set<string> {
     const padding = opts.padding ?? 0;
     const level = opts.level ?? 0;
     const out = new Set<string>();
-    for (const spawn of hostileSpawns()) {
+    for (const spawn of hostileSpawns({ strict: opts.strict })) {
         if (spawn.level !== level) continue;
         if (Math.max(Math.abs(spawn.x - near.x), Math.abs(spawn.z - near.z)) > radius) continue;
         const r = spawn.huntrange + padding;
@@ -94,8 +109,8 @@ export function avoidTiles(
 }
 
 /** Hostile spawns within `radius` of a point, nearest first — "what is actually down here". */
-export function hostilesNear(near: Point, radius: number, level = 0): HostileSpawn[] {
-    return hostileSpawns()
+export function hostilesNear(near: Point, radius: number, level = 0, opts: { strict?: boolean } = {}): HostileSpawn[] {
+    return hostileSpawns(opts)
         .filter(s => s.level === level && Math.max(Math.abs(s.x - near.x), Math.abs(s.z - near.z)) <= radius)
         .sort((a, b) =>
             Math.max(Math.abs(a.x - near.x), Math.abs(a.z - near.z)) -

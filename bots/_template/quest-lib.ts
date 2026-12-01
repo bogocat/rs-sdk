@@ -618,6 +618,53 @@ export async function walkRoute(
     return { ok: false, reached: now, waypoints: waypointsSeen, message: `did not arrive after ${maxLegs} legs` };
 }
 
+/**
+ * Fill prayer points at the nearest altar, and say which one.
+ *
+ * `altar.rs2` is `@pray_at_altar(stat_base(prayer))` — a full refill, free, one interaction. The
+ * detail that matters for routing is the surface/basement split: the underground offset puts
+ * basement altars at `z > 6400` **on level 0**, so a naive nearest-first search from a surface bot
+ * returns a chaos altar 200 tiles under the ground (measured 2026-12-01).
+ *
+ * Returns `{ points, base, altar }`. Throws when no altar is reachable, because a bot that wanted
+ * prayer and silently did not get it will find out in the room that needs it.
+ */
+export async function chargePrayer(
+    bot: BotActions,
+    sdk: BotSDK,
+    opts: { radius?: number; log?: (msg: string) => void } = {},
+): Promise<{ points: number; base: number; altar: string | null }> {
+    const log = opts.log ?? ((m: string) => console.log(m));
+    const points = () => sdk.getPrayerState()?.prayerPoints ?? 0;
+    const base = () => sdk.getSkill('Prayer')?.baseLevel ?? 1;
+    if (points() >= base()) return { points: points(), base: base(), altar: null };
+
+    const at = here(sdk);
+    const underground = at.z > 6400;
+    const altars = findPlaced({ type: 'loc', name: /^(chaos )?altar$/i, near: { x: at.x, z: at.z }, radius: opts.radius ?? 500 })
+        .filter(a => a.level === at.level && (a.z > 6400) === underground && a.ops.some(op => /pray-at/i.test(op)))
+        .sort((a, b) =>
+            Math.max(Math.abs(a.x - at.x), Math.abs(a.z - at.z)) -
+            Math.max(Math.abs(b.x - at.x), Math.abs(b.z - at.z)))
+        .slice(0, 4);
+    log(`[pray] altars in range: ${JSON.stringify(altars.map(a => `${a.name}@${a.x},${a.z}`))}`);
+
+    for (const altar of altars) {
+        const walk = await walkRoute(bot, sdk, { x: altar.x, z: altar.z }, { radius: opts.radius ?? 500 });
+        if (!walk.ok) {
+            log(`[pray] cannot reach ${altar.name}@${altar.x},${altar.z}: ${walk.message}`);
+            continue;
+        }
+        await sdk.sendInteractLoc(altar.x, altar.z, altar.id, 1).catch(() => null);
+        await sdk.waitForTicks(4).catch(() => null);
+        if (points() > 0) {
+            log(`[pray] charged at ${altar.name}@${altar.x},${altar.z}: ${points()}/${base()}`);
+            return { points: points(), base: base(), altar: `${altar.name}@${altar.x},${altar.z}` };
+        }
+    }
+    throw new Error(`could not fill prayer (${points()}/${base()}) — no altar reached`);
+}
+
 /** Interact with the loc placed at `row`, by option text. Returns the action result's success. */
 export async function useLoc(bot: BotActions, sdk: BotSDK, row: Placed, option: RegExp): Promise<boolean> {
     await clearUi(bot, sdk);

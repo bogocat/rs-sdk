@@ -95,6 +95,15 @@ shipped and changes nothing. Pricing degrades gracefully instead:
 off). It logs any route that still crosses danger, because that is the signal to mitigate rather
 than detour.
 
+**The predicate is deliberately broad** (`huntmode != null`, 3,315 spawns): 52 of the 53 hunt
+behaviours in `all.hunt` have `type=player`. Narrowing it to `opplayer2`-style hunts with `op2=Attack`
+drops the count to **68** — and drops the White Wolves, whose only op is `Attack` on op1 while their
+hunt config is the same `cowardly` as the fire giants'. It also cannot explain a measured null (a bot
+stood next to Lumbridge giant spiders for 90 ticks and took no damage, most likely `checkAfk` — the
+A option in the engine skips players in AFK zones — but that is a guess). Over-inclusion costs a
+detour; under-inclusion costs an account. `hostileSpawns({ strict: true })` is available and marked
+unvalidated.
+
 ## In a bot program
 
 ```typescript

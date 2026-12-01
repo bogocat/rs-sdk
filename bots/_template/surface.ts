@@ -49,20 +49,27 @@ await runScript(async ({ bot, sdk }) => {
         let ladder = sdk.findNearbyLoc(/ladder|staircase|stairs/i, { reachable: true });
         if (ladder && !(ladder.optionsWithIndex ?? []).some((o: any) => CLIMB_UP.test(o.text))) ladder = null;
 
-        // 3. Otherwise ask the index where the nearest way up is and walk to it.
+        // 3. Otherwise ask the index where the nearest way up is and walk to it. "Nearest" is not
+        // enough: an underground area holds several sealed basements (the waterfall rooms at
+        // z~9861-9918 and a separate cave at z~9951), and the nearest ladder can be in a region that
+        // cannot be walked to at all. Try candidates in distance order until one routes.
         if (!ladder) {
-            const [row] = findPlaced({
+            const candidates = findPlaced({
                 type: 'loc',
                 name: /ladder|staircase|stairs/i,
                 near: { x: at.x, z: at.z },
-                radius: 80,
-                limit: 8,
-            }).filter(r => r.ops.some(op => CLIMB_UP.test(op)));
-            if (row) {
-                const walked = await walkRoute(bot, sdk, { x: row.x, z: row.z });
-                console.log(`[surface] walked to ${row.name}@(${row.x},${row.z}): ` + JSON.stringify(walked));
+                radius: 120,
+                limit: 12,
+            })
+                .filter(r => r.ops.some(op => CLIMB_UP.test(op)))
+                .slice(0, 6);
+            for (const row of candidates) {
+                const walked = await walkRoute(bot, sdk, { x: row.x, z: row.z }).catch(() => null);
+                console.log(`[surface] candidate ${row.name}@(${row.x},${row.z}): ` + JSON.stringify(walked));
+                if (!walked?.ok) continue;
                 ladder = sdk.findNearbyLoc(/ladder|staircase|stairs/i, { reachable: true });
                 if (ladder && !(ladder.optionsWithIndex ?? []).some((o: any) => CLIMB_UP.test(o.text))) ladder = null;
+                if (ladder) break;
             }
         }
 

@@ -1321,3 +1321,48 @@ HP) rather than detour. A plain BFS is kept as the unpriced fast path — a heap
 
 New CLI: `--avoid-hostiles [padding]` and `--hostiles N` ("what can attack me within N tiles of
 here, with reach").
+
+## 2026-12-01 (later) — the mitigation that actually works, proven on a two-minute-old account
+
+Turned the death post-mortem into capability, and one of the two "obvious" fixes turned out to be a
+dud until measured:
+
+**Routing, take 1 — block the danger tiles — measured as a no-op.** Covering every tile inside a
+spawn's `huntrange` is 8-37% of a room and ~25% of the White Wolf pass, which disconnects the
+corridor: the safe search finds no route, the code falls back to the identical path, and the log
+line says "no hostiles on the route". A check that cannot tell "nothing here" from "no route here".
+
+**Routing, take 2 — price danger at 25 tiles per danger tile (Dijkstra)** — works:
+
+| leg | plain | priced | danger tiles |
+| --- | --- | --- | --- |
+| tombstone -> Port Sarim (killed w19 twice) | 688 | 792 (+15%) | **49 -> 5** |
+| Glarial's tomb landing -> chest | 25 | 27 | **5 -> 0** |
+
+**Prayer, proven end to end.** A brand-new account (`w25`), two minutes of `quest_ghost.ts` ->
+Prayer 47 (The Restless Ghost's 28,125 xp), then `pray.ts`: charged to 47/47 and Protect from Melee
+active — `~39 s` of total melee immunity at the measured 0.83 s per point. That is the whole
+progression loop for the deadliest problem in the game here, and it costs one quest the fleet already
+runs.
+
+**The A/B test was honest about being inconclusive.** `prayertest.ts` stands next to a live hostile
+and measures hitpoints lost with the prayer off, then on (`npc_combat_melee.rs2:44-46` sets damage to
+0). First attempt targeted a *spawn* tile and measured nothing — a mob's spawn row is where it
+belongs, not where it is. Second attempt targeted live NPCs: a giant rat landed 2 damage with the
+prayer off (mechanism works), then four giant spiders in Lumbridge landed **zero** damage with the
+prayer off too, so the comparison had nothing to compare. Most likely `checkAfk` (the engine skips
+players standing in an AFK zone, and Lumbridge is one) — a guess, not a measurement, so the tool now
+says "inconclusive" out loud instead of claiming a pass.
+
+**The aggressive-NPC predicate is deliberately over-inclusive.** `huntmode != null` = 3,315 spawns.
+Requiring `op2=Attack` narrows it to 68 — and drops the White Wolves (their only op is `Attack` on
+op1), so the narrow set is wrong in the direction that kills accounts. `strict` exists, unvalidated.
+
+Also fixed while doing it: `surface.ts` used to walk to the *nearest* Climb-up, which in a basement
+can be in a different sealed region (the waterfall rooms at z~9861-9918 vs a cave at z~9951) — it now
+tries candidates in order. `STAGE=leave` was added to get a bot out of the waterfall chain from any
+stage: the rooms are joined by *keyed* doors, which no generic ladder walk can cross.
+
+**Still trapped:** `w06` sits on one tile of the waterfall ledge (2511,3463) that cannot reach the
+dead tree (2512,3465) or the crossing rock — `reachable: false`, `No path ... no waypoints`. The
+rope-on-tree teleport lands elsewhere; that one tile is a genuine pocket. Filed.
