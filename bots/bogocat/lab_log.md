@@ -1178,3 +1178,47 @@ instead of after.
 
 Waterfall is the second hero quest done end to end by script (`w06`: Cook's Assistant, Restless
 Ghost, Waterfall). The board metric rewards breadth, and this was 157 levels of depth in one quest.
+
+## 2026-12-01 — the quest is reproducible: three accounts, one command
+
+`w06` finishing Waterfall proved the stages worked. What it did not prove was that the stages are a
+*description of the quest* rather than a record of one lucky account. So the chain became one
+command — `scripts/waterfall-run.sh <bot>` (prep → start → raft → escape → book → supplies → food →
+golrie → tomb → surface → supplies(runes) → enter → pillars, stopping at the first `verdict=FAIL`)
+— and two more accounts went through it unattended:
+
+| bot | journal | Attack | Strength | total level | QP |
+| --- | --- | --- | --- | --- | --- |
+| `w06` | complete (Cooks, Ghost, Waterfall) | 90 | 86 | 659 | 3 |
+| `w24` | complete (Cooks, Ghost, Waterfall) | 87 | 84 | 588 | 3 |
+| `w19` | complete (Waterfall) | 88 | 86 | 505 | 1 |
+
+**Not one coordinate changed between accounts.** Every fix the second and third accounts forced was
+a program bug, which is the property that separates a reproduction from a replay:
+
+| symptom | cause | fix |
+| --- | --- | --- |
+| every fishing spot "unreachable: walk failed" | a level-up dialog left open from a previous session blocks movement | dismiss blocking UI before each walk |
+| `cooked 0` with 8 raw fish, no error | the cook loop read the inventory after a fixed 3 ticks, fish still on the fire | wait for the raw count to drop; a burn counts as progress |
+| `no ladder in view` right after a clean golrie run | `STAGE=raft`'s legacy rope throw stranded the bot on the crossing rock, a sealed pocket | `RAFT_CROSS=1` gates it; crossing belongs to `STAGE=enter` |
+| died on the tombstone → Betty leg holding five shrimp it never ate | `walkRoute` re-planned position but never ate | it eats to 70% before every leg |
+| died a minute after a tomb PASS, losing amulet + urn | the stage ended standing on a zombie/moss-giant landing | climb out, and the chain runs `surface` next |
+| tomb refused the pack: 3 × Longbow | no arrows, no bank within 700 tiles | explicit `DROP=Longbow`, not a guess about what is junk |
+| tomb reported `urn=false` after "you find an urn full of ashes" | published-state lag, sometimes past the session boundary | message evidence + a re-run picks up the rest |
+
+Two costs the reproduction made measurable:
+
+1. **Capability.** The same scripts die at 25-34 HP and finish cleanly at ~50 HP with a real
+   Strength level: `combat.ts COMBAT_PUMP=strength` for 10-12 minutes took w24's Strength 1 → 48
+   and w19's 28 → 63. **Attack alone is not enough** — w24 sat at Attack 64 / Strength 1 and died
+   in the tomb twice *with food*.
+2. **Travel.** `scripts/route.ts` says tombstone → Lumbridge is 935 tiles with 19 hostile spawns
+   within 2 tiles (8 white wolves, 7 goblins, a highwayman); the golrie ladder → tombstone leg has
+   3. The western shops (Betty/Aubury for runes, Gerrant for a net, Khazard for rope) are all on
+   the far side of that country, and the Yanille Magic Guild store — 380 tiles from Golrie's
+   ladder — is gated on Magic 66. So the cheap plan is: buy everything west first, then do the
+   eastern block (book, golrie, tomb) in one push, and carry food for the legs in between.
+
+`w19` is also the honest record of the cost: it reached the tomb (amulet + urn in the pack) twice
+and lost both to travel deaths before the runes leg was survivable, then finished on the third
+attempt with more food. The failure was never a stage.
