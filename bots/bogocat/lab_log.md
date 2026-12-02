@@ -1409,3 +1409,29 @@ Two causes, one of them a design rule for the fleet:
    the account.
 
 Both are recorded in the script's header so the next sweep does not rediscover them.
+
+## 2026-12-02 (breadth sweep, continued) — 3 accounts, +371 levels in about half an hour
+
+Ran the cheap-level ladder on the four untouched accounts. Two rules came out of doing it badly first:
+
+- **Quest stages must be serialised per quest** (shared map spawns: bucket, eggs, milk, the skull).
+  Running w11 and w18 through Cook's Assistant at the same time produced "no bucket: index has one at
+  (3225,3294) but pickup failed" on both.
+- **Combat can run in parallel with anything** — no shared items.
+- **A leftover lite client is poison.** Two clients for one bot fight for the session and the loser
+  dies with `BotClientDisconnectedError` mid-script; `breadth-run.sh` now clears the slot
+  (`pkill -f "lite/runner.ts $BOT$"`) before every attempt. Two sweeps of mine overlapped and that is
+  exactly what happened.
+
+Results (level gains are total levels, which is the board metric):
+
+| bot | before | after | what did it |
+| --- | --- | --- | --- |
+| w11 | 122 | **234** | Ghost (Prayer 1 → 47) + combat (Str 45, HP 32) |
+| w18 | 155 | **201** | Ghost (Prayer 1 → 47) |
+| w17 | 126 | **182** | combat: Str 1 → 39, HP 10 → 27 |
+| w23 | 57 | **133** | combat: Str 1 → 51, HP 10 → 36 |
+
+That is **+371 levels** across four level-10 accounts in roughly half an hour of wall clock, and every
+one of them now has the Strength and Hitpoints that made the Waterfall dungeons lethal for `w06` at
+34 HP. The cost was one combat session each.

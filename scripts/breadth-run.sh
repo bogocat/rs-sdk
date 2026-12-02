@@ -62,6 +62,11 @@ run() { # <label> <script> [env...]
     local attempts=${ATTEMPTS:-2}
     echo "[breadth] == $label =="
     for attempt in $(seq 1 "$attempts"); do
+        # A lite client left behind by an earlier run takes over the session and the new one gets
+        # "Bot client disconnected during script execution" — two clients for one bot fight, they do
+        # not share. Clear the slot before every attempt.
+        pkill -f "lite/runner.ts ${BOT}$" 2>/dev/null && sleep 2
+
         env "$@" SCRIPT_TIMEOUT=${SCRIPT_TIMEOUT:-600} bash scripts/batch.sh "$BOT" "$script" > "/tmp/breadth-$BOT-$label.log" 2>&1
         if grep -q "verdict=PASS" "/tmp/breadth-$BOT-$label.log"; then
             grep -E "^\[batch\] RESULT" "/tmp/breadth-$BOT-$label.log" | tail -1
