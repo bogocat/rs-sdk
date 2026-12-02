@@ -70,7 +70,10 @@ left *no* way to grant it at all. It is now an explicit allowlist:
 STAFF_USERNAMES=bogocat,w06 STAFF_LEVEL=3 bash scripts/local-world.sh start
 ```
 
-- `STAFF_USERNAMES` is comma-separated and case-insensitive; unset means nobody is staff.
+- `STAFF_USERNAMES` is comma-separated and case-insensitive; unset means nobody is staff. Names are
+  matched in the engine's canonical form, so `laser_link`, `laser link` and `Laser Link` are the same
+  account (`canonicalUsername` in `src/server/login/StaffAllowlist.ts`). **Write the underscore form** —
+  a space survives quoting in `bash` but not everywhere you will want to repeat this.
 - `STAFF_LEVEL` defaults to 2. Levels: 2 = `::tele`/`::getvar`/`::getcoord`, 3 = `::setvar` and the
   content-side admin checks, 4 = `::` debug procs on a non-production world.
 - The value is read **at login** — set it before `start`, and re-login after changing it.
