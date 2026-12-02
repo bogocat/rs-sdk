@@ -19,6 +19,28 @@
 
 set -uo pipefail
 
+# ---------------------------------------------------------------------------
+# Staff allowlist — decided here because this world has no login server.
+#
+# `Environment.login.enabled` is false, so LoginThread never consults the `account` table: saves are
+# plain files (`server/engine/data/players/main/<name>.sav`) and the staff level has to come from the
+# environment (see `server/engine/src/server/login/StaffAllowlist.ts`). Without it nobody can run
+# `::tele`, `::getvar` or `::getcoord` — the instruments that read a quest varp directly instead of
+# inferring a stage from message text, and that unstick a bot on a one-tile ledge pocket (#36).
+#
+# Override per invocation:  STAFF_USERNAMES=w06 scripts/local-world.sh start
+# Turn it off entirely:     STAFF_USERNAMES= scripts/local-world.sh start
+#
+# DO NOT set this on a world strangers can join. It is an allowlist of usernames, and file-save mode
+# does not check a password at all — the name is the only thing between a visitor and `::setvar`.
+# Use the underscore spelling of a spaced name ("laser_link", not "laser link"): both are accepted,
+# but a space does not survive every shell and env-file quoting path.
+# Level 2 = J-mod (`::tele`, `::getvar`, `::getcoord`), 3 adds `::setvar`, 4 adds debug procs.
+# ---------------------------------------------------------------------------
+STAFF_USERNAMES=${STAFF_USERNAMES-bogocat,w06,laser_link}
+STAFF_LEVEL=${STAFF_LEVEL:-3}
+export STAFF_USERNAMES STAFF_LEVEL
+
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 STATE="$ROOT/runs/local"
 ENGINE_PID="$STATE/engine.pid"
@@ -54,7 +76,7 @@ start() {
     else
         ( cd "$ROOT/server/engine" && \
           NODE_TICKRATE="$TICKRATE" NODE_XPRATE=25 NODE_MEMBERS=true EASY_STARTUP=true \
-          STAFF_USERNAMES="${STAFF_USERNAMES:-}" STAFF_LEVEL="${STAFF_LEVEL:-2}" \
+          STAFF_USERNAMES="$STAFF_USERNAMES" STAFF_LEVEL="$STAFF_LEVEL" \
           WEBSITE_REGISTRATION=true WORLD_FEED=true BUILD_VERIFY=false BUILD_STARTUP=false \
           exec bun run src/app.ts ) >"$STATE/engine.log" 2>&1 &
         echo $! >"$ENGINE_PID"
