@@ -366,7 +366,20 @@ export async function talkTo(
     const texts: string[] = [];
     for (let page = 0; page < maxPages; page++) {
         const st = sdk.getState();
-        if (!st?.dialog?.isOpen) break;
+        // A `mesbox` is a *different* modal from a chat dialog, and quest scripts sprinkle them
+        // through a conversation — "Father Urhney hands you an amulet." arrives between two chat
+        // pages and the item is added after it. Breaking out on `dialog closed` therefore walks away
+        // mid-conversation: w20 asked for the spare amulet, got the mesbox, and the script reported
+        // "no ghostspeak amulet" while the server was still waiting for a click (2026-12-02).
+        if (!st?.dialog?.isOpen) {
+            const modalOpen = !!st?.modalOpen || !!st?.interface?.isOpen || !!st?.shop?.isOpen || !!st?.bank?.isOpen;
+            if (modalOpen) {
+                await clearUi(bot, sdk, 3);
+                await sdk.waitForTicks(2).catch(() => {});
+                continue;
+            }
+            break;
+        }
         const opts = st.dialog.options ?? [];
         if (opts.length > 0) {
             const pick = (options ? opts.find(o => options.test(o.text)) : null) ?? opts[0]!;
@@ -781,7 +794,20 @@ export async function talkPath(
     };
     for (let page = 0; page < maxPages; page++) {
         const st = sdk.getState();
-        if (!st?.dialog?.isOpen) break;
+        // A `mesbox` is a *different* modal from a chat dialog, and quest scripts sprinkle them
+        // through a conversation — "Father Urhney hands you an amulet." arrives between two chat
+        // pages and the item is added after it. Breaking out on `dialog closed` therefore walks away
+        // mid-conversation: w20 asked for the spare amulet, got the mesbox, and the script reported
+        // "no ghostspeak amulet" while the server was still waiting for a click (2026-12-02).
+        if (!st?.dialog?.isOpen) {
+            const modalOpen = !!st?.modalOpen || !!st?.interface?.isOpen || !!st?.shop?.isOpen || !!st?.bank?.isOpen;
+            if (modalOpen) {
+                await clearUi(bot, sdk, 3);
+                await sdk.waitForTicks(2).catch(() => {});
+                continue;
+            }
+            break;
+        }
         const options = st.dialog.options ?? [];
         const before = signature();
         const isContinue = options.length === 0 || (options.length === 1 && /click here to continue/i.test(options[0]!.text));

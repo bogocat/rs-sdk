@@ -1465,3 +1465,38 @@ lite client already routes a leading `::` to CLIENT_CHEAT.
 
 Both are documented in `docs/SERVER-CONFIG.md` §3, including the warning that the allowlist checks a
 *username* and nothing else.
+
+## 2026-12-02 (later) — the lost-amulet branch is dead, and a mesbox is why
+
+Chasing w20's Prayer 47 (the 46-levels-in-two-minutes quest) found a genuine content/client bug
+rather than a program bug:
+
+```
+[label,father_urhney_priest_lost_amulet]
+~chatplayer("I've lost the amulet.");
+~mesbox("Father Urhney sighs.");      ← chat replaced by a mesbox
+~chatnpc("...It's a good job I've got a spare.");
+inv_add(inv, amulet_of_ghostspeak, 1); ← never reached
+```
+
+The instrumented trace is unambiguous: the option is taken, then seven "Click here to continue"
+pages, then the dialog closes with no amulet and no message. The **first-time** branch is fine only
+because it adds the item *before* its mesbox. So the bug fires exactly for an account that has
+already spoken to Urhney and lost the amulet — i.e. after any death — which is w20's state. Filed
+as #38, with the one-line content fix (move `inv_add` up), the client fix (a mesbox should resume
+the script), and the staff workaround.
+
+**Also found:** `::getvar waterfall_quest` answers `get waterfall_quest: 10`, but `::getvar
+prieststart` (a plain varp, id 107 in `pack/varp.pack`) answers with **no message at all** — the
+plain-varp half of the cheat handler looks broken while the varbit half works. Noted in #38 because
+it blocks the workaround.
+
+`quest-lib.talkPath` now dismisses a modal that appears mid-conversation instead of walking away
+(`mesbox` is not a chat dialog, so "dialog closed" no longer means "conversation over"). It does not
+rescue the Urhney branch — the server has already abandoned the script by then — but a mesbox
+between two chat pages is common enough that stopping at it is wrong.
+
+w20 did get its combat session in the middle of all this: total **190 → 265**, HP 25 → **58**,
+Strength 31 → **73**. That is the third account this week whose Hitpoints came from ten minutes of
+cow-field combat, and it is the number that matters — the dungeons that killed w06 at 34 HP are
+routine at 58.
