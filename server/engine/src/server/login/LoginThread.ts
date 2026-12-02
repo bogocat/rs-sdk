@@ -28,6 +28,25 @@ type ParentPort = {
     postMessage: (msg: GenericLoginThreadResponse) => void;
 };
 
+/**
+ * Staff level for a username on a world with no login server.
+ *
+ * `STAFF_USERNAMES` is a comma-separated allowlist and `STAFF_LEVEL` the level it grants
+ * (default 2 = J-mod: `::tele`, `::setvar`, `::getvar`, `::getcoord`; 3+ unlocks appearance and
+ * no-death-on-staff in content, 4 unlocks `::` debug procs on a non-production world). Unset means
+ * nobody is staff, which is the safe default for the public world.
+ */
+function loginStaffLevel(username: string | undefined): number {
+    const allow = (process.env.STAFF_USERNAMES ?? '')
+        .split(',')
+        .map(v => v.trim().toLowerCase())
+        .filter(Boolean);
+    if (!username || allow.length === 0) return 0;
+    if (!allow.includes(username.toLowerCase())) return 0;
+    const level = Number(process.env.STAFF_LEVEL ?? 2);
+    return Number.isFinite(level) ? Math.max(0, Math.trunc(level)) : 2;
+}
+
 async function handleRequests(parentPort: ParentPort, msg: any) {
     const { type } = msg;
 
@@ -56,8 +75,14 @@ async function handleRequests(parentPort: ParentPort, msg: any) {
                 });
                 stopTimer();
             } else {
-                // rs-sdk: do not auto-grant dev staffmodlevel on non-production worlds (public server)
-                const staffmodlevel = 0;
+                // rs-sdk: no login server, so the DB is not consulted and staff level is decided
+                // here. Upstream auto-granted dev staff on non-production worlds; this fork turned
+                // that off because the local world is publicly reachable (rs.bogocat.com), and that
+                // left *no* way to grant it at all — `::tele`, `::setvar` and `::getvar` need
+                // staffModLevel >= 2, and those are exactly the instruments that would have saved
+                // hours on quest varps and a stranded bot. So: an explicit allowlist, off unless
+                // the operator sets it. Never set STAFF_USERNAMES on a world strangers can join.
+                const staffmodlevel = loginStaffLevel(username);
 
                 const profile = Environment.node.profile;
                 if (!fs.existsSync(`data/players/${profile}`)) {

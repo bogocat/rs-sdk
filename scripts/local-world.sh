@@ -54,6 +54,7 @@ start() {
     else
         ( cd "$ROOT/server/engine" && \
           NODE_TICKRATE="$TICKRATE" NODE_XPRATE=25 NODE_MEMBERS=true EASY_STARTUP=true \
+          STAFF_USERNAMES="${STAFF_USERNAMES:-}" STAFF_LEVEL="${STAFF_LEVEL:-2}" \
           WEBSITE_REGISTRATION=true WORLD_FEED=true BUILD_VERIFY=false BUILD_STARTUP=false \
           exec bun run src/app.ts ) >"$STATE/engine.log" 2>&1 &
         echo $! >"$ENGINE_PID"

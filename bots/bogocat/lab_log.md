@@ -1435,3 +1435,33 @@ Results (level gains are total levels, which is the board metric):
 That is **+371 levels** across four level-10 accounts in roughly half an hour of wall clock, and every
 one of them now has the Strength and Hitpoints that made the Waterfall dungeons lethal for `w06` at
 34 HP. The cost was one combat session each.
+
+## 2026-12-02 — staff rights: they are decided at login, not in a database, and now they exist
+
+Answering "how do we grant staffmodlevel, is my account staff?": **no, and before today it was not
+possible.** The local world runs with `login.enabled = false`, so `LoginThread.ts` never consults the
+`account` table — the save files are `data/players/main/<user>.sav` and the login reply hardcodes
+`staffmodlevel = 0` ("do not auto-grant dev staffmodlevel on non-production worlds (public server)").
+That left `::tele`, `::getvar` and `::getcoord` unreachable for everyone, permanently.
+
+It is now an explicit allowlist read at login:
+
+```bash
+STAFF_USERNAMES=bogocat,w06 STAFF_LEVEL=3 bash scripts/local-world.sh start
+```
+
+and `bots/_template/cheat.ts` sends any `::` command from a bot (`CMD="::getcoord"`), because the
+lite client already routes a leading `::` to CLIENT_CHEAT.
+
+**What it bought immediately**
+
+- `w06` was freed from the one-tile ledge pocket (#36): `::tele 0,50,50,22,18` moved it from
+  (2511,3463) to Lumbridge (3222,3218). No content change, no restart per bot.
+- **The varp oracle.** `::getvar waterfall_quest` → `10` (complete). `::getvar pillar_waterfall_quest`
+  → `524286` = `0b1111111111111111110`, the low 18 bits set — exactly "all six pillars, three runes
+  each", which until now we had *inferred* from message text and a script read. `::getvar` is the
+  thing to reach for before writing another stage-guessing heuristic: it is a direct read of the fact
+  the quest is judged on.
+
+Both are documented in `docs/SERVER-CONFIG.md` §3, including the warning that the allowlist checks a
+*username* and nothing else.

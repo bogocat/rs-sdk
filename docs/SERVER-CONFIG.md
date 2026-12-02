@@ -60,10 +60,33 @@ Env vars win over `world.json`; absent keys fall back to `world.json`, then to t
 
 Staff rights required. Live — no restart.
 
+**How you get staff on this world.** There is no login server, so no `account` row is consulted and
+`staffmodlevel` is decided at login in `LoginThread.ts`. Upstream auto-granted dev staff on
+non-production worlds; this fork had turned that off (the local world is publicly reachable), which
+left *no* way to grant it at all. It is now an explicit allowlist:
+
+```bash
+# staff for these accounts (level 2 = J-mod: ::tele, ::getvar, ::getcoord; 3 adds ::setvar)
+STAFF_USERNAMES=bogocat,w06 STAFF_LEVEL=3 bash scripts/local-world.sh start
+```
+
+- `STAFF_USERNAMES` is comma-separated and case-insensitive; unset means nobody is staff.
+- `STAFF_LEVEL` defaults to 2. Levels: 2 = `::tele`/`::getvar`/`::getcoord`, 3 = `::setvar` and the
+  content-side admin checks, 4 = `::` debug procs on a non-production world.
+- The value is read **at login** — set it before `start`, and re-login after changing it.
+- **Never set it on a world strangers can join.** It is an allowlist of usernames, and the name is
+  the only credential it checks.
+- From a bot: `CMD="::getcoord" bash scripts/batch.sh <bot> cheat.ts` (the lite client routes a
+  leading `::` to CLIENT_CHEAT, so `sdk.say()` is the whole protocol).
+
+`::getvar` is the oracle the quest work never had: `::getvar waterfall_quest` answers `10` (complete)
+and `::getvar pillar_waterfall_quest` answers `524286` = the low 18 bits set, i.e. all six pillars ×
+three runes — the condition we had previously *inferred* from message text.
+
 | command | does |
 | --- | --- |
 | `::speed <ms>` | **set the tickrate live** (min 20 ms) — the only way to change it without a restart |
-| `::tele <x> <z> <level>` / `::teleto <player>` / `::teleother` | teleport |
+| `::tele <level>,<mapX>,<mapZ>,<localX>,<localZ>` / `::teleto <player>` | teleport (note the coord form, not x/z/level) |
 | `::give <item> [n]` / `::givemany` / `::giveother` / `::givecrap` | items |
 | `::setstat <skill> <lvl>` / `::advancestat` / `::setvar` / `::getvar` / `::setvarother` / `::getvarother` | skills and varps |
 | `::npcadd <id>` / `::locadd <id>` / `::serverdrop` | spawn NPCs/locs, drop items |
