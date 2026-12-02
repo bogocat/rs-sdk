@@ -1386,3 +1386,26 @@ checking the client's own approach check, so both bots spent part of the session
 Lumbridge's ducks behind a fence — "Path to ... stops 3 tiles short (locked door or separate room?)",
 which reads as broken combat and trains nothing. It now prefers `reachable !== false` and only falls
 back to an unreachable target when there is nothing else.
+
+## 2026-12-02 — breadth sweep: the quests are shared, so the fleet cannot sweep in parallel
+
+`scripts/breadth-run.sh <bot>` runs the cheap-level ladder in order (ghost → cooks → combat), each
+stage verified by the quest journal or the level, skipping what is already done. On the first
+parallel attempt (w11 + w18 at once):
+
+| bot | ghost | cooks |
+| --- | --- | --- |
+| w18 | **complete**, Prayer 1 → 47 | failed: `no bucket: index has one at (3225,3294) but pickup failed` |
+| w11 | failed twice: "skull not taken; server said Welcome to RuneScape" → "no Restless ghost appeared" | failed the same way |
+
+Two causes, one of them a design rule for the fleet:
+
+1. **Quest items are shared map spawns.** The bucket, the eggs and the milk are one pile in the
+   world, so two accounts running the same quest race for them — the loser sees an index row and a
+   failed pickup. Breadth sweeps have to be **serialised per quest**, not per bot.
+2. **The ghost's dialog has a stage race.** Taking "tell me the problem" from the ghost does not
+   always set the varp before the skull click, and the server then refuses the skull with no
+   message. It succeeds on retry, so `breadth-run.sh` retries each stage twice rather than failing
+   the account.
+
+Both are recorded in the script's header so the next sweep does not rediscover them.

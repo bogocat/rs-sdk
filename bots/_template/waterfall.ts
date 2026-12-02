@@ -67,6 +67,35 @@ const dump = (sdk: any, label: string) => {
  * gets "no walkable route ... level 1" and every downstream stage fails. The bookcase in Hadley's
  * house is upstairs, so the natural order (book, then shops) walks straight into this.
  */
+/**
+ * Put Protect from Melee up if the account can, and say how long it buys.
+ *
+ * `npc_combat_melee.rs2:44-46` sets incoming melee damage to **0** while it is active, and every
+ * mob in the two dungeons this quest uses is melee. Needs Prayer 43; The Restless Ghost gives 47.
+ * Measured drain is 0.83 s per point, so 47 points is ~39 s of cover — longer than any crossing
+ * here. It never throws: a bot that cannot pray has the HP guard as a fallback, and failing a stage
+ * because prayer was unavailable would be worse than the risk it mitigates.
+ */
+async function protectMe(bot: BotActions, sdk: BotSDK): Promise<boolean> {
+    if (process.env.PRAY === '0') return false;
+    const base = sdk.getSkill('Prayer')?.baseLevel ?? 1;
+    const points = sdk.getPrayerState()?.prayerPoints ?? 0;
+    if (base < 43) {
+        console.log(`[wf] no Protect from Melee (Prayer ${base} < 43) — relying on the HP guard`);
+        return false;
+    }
+    if (points < 5) {
+        console.log(`[wf] prayer points ${points}/${base} — charge at an altar first (STAGE=pray)`);
+        return false;
+    }
+    const res = await bot.activatePrayer('protect_from_melee').catch((e: Error) => ({ success: false, message: e.message }));
+    await sdk.waitForTicks(2).catch(() => null);
+    const active = (sdk.getPrayerState()?.activePrayers ?? [])[14] === true;
+    console.log(`[wf] protect from melee: ${JSON.stringify({ ok: (res as any).success, active, points })} ` +
+        `~${Math.round(points * 0.83)}s of cover`);
+    return active;
+}
+
 async function toGroundFloor(bot: BotActions, sdk: BotSDK): Promise<void> {
     for (let down = 0; down < 3 && (sdk.getState()?.player?.level ?? 0) > 0; down++) {
         const stairs = sdk.findNearbyLoc(/staircase|stairs|ladder/i, { reachable: true });
@@ -356,6 +385,8 @@ await runScript(async ({ bot, sdk }) => {
             await eatUp(bot, sdk, 0.8);
         }
         dump(sdk, 'in-dungeon');
+
+        await protectMe(bot, sdk);
 
         // 2. objective loop, survival first
         for (let round = 1; round <= 24; round++) {
@@ -989,6 +1020,7 @@ await runScript(async ({ bot, sdk }) => {
                 );
             }
 
+            await protectMe(bot, sdk);
             const walked = await walkRoute(bot, sdk, TOMBSTONE, { preferDir: [-1, -1] });
             console.log('[wf] walk to the tombstone: ' + JSON.stringify(walked));
             const stone = liveLocAt(sdk, TOMBSTONE, /tombstone/i) ?? sdk.findNearbyLoc(/tombstone/i, { reachable: true });
