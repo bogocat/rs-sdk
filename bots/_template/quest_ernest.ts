@@ -1,0 +1,555 @@
+// Ernest the Chicken — the whole quest, from the server's own scripts.
+//
+//   bash scripts/batch.sh <bot> quest_ernest.ts            # everything that is still needed
+//   STAGE=items bash scripts/batch.sh <bot> quest_ernest.ts
+//
+// Route and gates, all read from `quests/quest_haunted/**` + `areas/area_draynor/**` rather than
+// memory (the wiki is a hint, the server is the spec):
+//
+//   1 start       Veronica (3110,3330) — p_choice2 option 1 — sets %haunted = started
+//   2 oddenstein  Professor Oddenstein (3110,3367 **L2**, up the spiral stairs): p_choice3
+//                 option 1 ("I'm looking for a guy called Ernest."), then the multi2 that follows
+//                 ("Change him back this instant!"), which sets %haunted = spoken_to_oddenstein and
+//                 names the three missing parts.
+//   3 items       three ground spawns, two of them already on the floor:
+//                   rubber tube   (3111,3367) L0
+//                   fish food     (3108,3356) L1
+//                   poison        (3097,3366) L0
+//                 Use one on the other -> poisoned fish food ([opheldu,poison|fish_food]).
+//   4 fountain    use the poisoned fish food on the Fountain (3087,3334) — that sets
+//                 %haunted_manor_fountain_poisoned — then Search it for the pressure gauge. Without
+//                 the poison a piranha bites you and the gauge stays put.
+//   5 basement    the oil can is at (3092,9755): Pull the lever (3096,3357) to open the secret
+//                 bookcase door, walk in, Climb-down the ladder (3092,3362) -> (3116,9754). The
+//                 puzzle room's `8to9` door (3100,9755) opens only when lever bit 4 is **clear** and
+//                 bit 5 is **set** (`quest_haunted.rs2` door table). Levers toggle a bit, so the
+//                 program inspects, pulls, and re-inspects rather than assuming a start state.
+//   6 handin      all three parts to Oddenstein -> machine -> 300 coins, 1 QP, journal complete.
+//
+// Progress is judged by the inventory and the journal, never by a stage counter: the quest varp
+// `%haunted` is server-side, and every step's effect is an item you can see.
+
+declare const process: { env: Record<string, string | undefined> };
+
+import { runScript } from '../../sdk/runner';
+import { findPlaced } from '../../scripts/world-index';
+import { findRoute } from '../../scripts/lib/route';
+import {
+    climb,
+    hasItem,
+    here,
+    placed,
+    questState,
+    recentMessages,
+    talkPath,
+    useLoc,
+    walkRoute,
+    chargePrayer,
+} from './quest-lib';
+import type { BotActions } from '../../sdk/actions';
+import type { BotSDK } from '../../sdk/index';
+
+const STAGE = (process.env.STAGE ?? 'all').toLowerCase();
+
+const VERONICA = { x: 3110, z: 3330 };
+const ODDENSTEIN = { x: 3110, z: 3367 };          // L2
+const RUBBER_TUBE = { x: 3111, z: 3367 };          // L0 ground spawn
+const FISH_FOOD = { x: 3108, z: 3356 };            // L1 ground spawn
+const POISON = { x: 3097, z: 3366 };               // L0 ground spawn
+const FOUNTAIN = { x: 3087, z: 3334 };
+const SECRET_LEVER = { x: 3096, z: 3357 };
+const LADDER_DOWN = { x: 3092, z: 3362 };          // Climb-down -> (3116,9754)
+const OIL_CAN = { x: 3092, z: 9755 };
+const BASEMENT_LADDER = { x: 3117, z: 9754 };      // Climb-up -> (3092,3361)
+
+/** Levers by index (config `param=lever_index`) and the spawn the index believes they sit on. */
+const LEVERS: Array<{ name: RegExp; index: number; x: number; z: number }> = [
+    { name: /^lever a$/i, index: 0, x: 3108, z: 9745 },
+    { name: /^lever b$/i, index: 1, x: 3118, z: 9752 },
+    { name: /^lever c$/i, index: 2, x: 3112, z: 9760 },
+    { name: /^lever d$/i, index: 3, x: 3108, z: 9767 },
+    { name: /^lever e$/i, index: 4, x: 3097, z: 9767 },
+    { name: /^lever f$/i, index: 5, x: 3096, z: 9765 },
+];
+
+/** The `8to9` door needs bit 4 clear and bit 5 set (`quest_haunted.rs2`). */
+/** `closet_key`'s display name is just "Key" (`quest_haunted/configs/quest_haunted.obj:47`). */
+const CLOSET_KEY = /^key$/i;
+const DOOR_8TO9_REQUIRED: Array<[index: number, value: boolean]> = [
+    [4, false],
+    [5, true],
+];
+
+const pos = (sdk: BotSDK) => {
+    const p = sdk.getState()?.player;
+    return { x: p?.worldX ?? 0, z: p?.worldZ ?? 0, level: p?.level ?? 0 };
+};
+const journal = (sdk: BotSDK) => questState(sdk, /ernest/i).status;
+
+await runScript(async ({ bot, sdk }) => {
+    if (!sdk.getState()?.inGame) throw new Error('not in game');
+    const want = (stage: string) => STAGE === 'all' || STAGE === stage;
+
+    const say = (msg: string) => console.log('[ernest] ' + msg);
+
+    /** Read one lever's state from its own Inspect op: "The lever is up." / "... down." */
+    const inspectLever = async (lever: (typeof LEVERS)[number]): Promise<boolean | null> => {
+        const row = placed('loc', lever.name, { x: lever.x, z: lever.z }, { radius: 6 });
+        await walkRoute(bot, sdk, { x: row.x, z: row.z }, { radius: 120 }).catch(() => null);
+        const live = sdk.findNearbyLoc(lever.name, { reachable: true });
+        const target = live ? { x: (live as any).x, z: (live as any).z, id: (live as any).id } : { x: row.x, z: row.z, id: row.id };
+        const inspect = live ? (live.optionsWithIndex ?? []).find((o: any) => /inspect/i.test(o.text))?.opIndex : 2;
+        const before = (sdk.getState()?.gameMessages ?? []).length;
+        await sdk.sendInteractLoc(target.x, target.z, target.id, inspect ?? 2).catch(() => null);
+        // The reply is a game message that can lag a few ticks; read until it arrives.
+        for (let t = 0; t < 10; t++) {
+            await sdk.waitForTicks(1).catch(() => null);
+            const msgs = (sdk.getState()?.gameMessages ?? []).slice(before).map((m: any) => m.text).join(' | ');
+            if (/lever is down/i.test(msgs)) return true;
+            if (/lever is up/i.test(msgs)) return false;
+        }
+        say(`lever ${lever.index}: no inspect reply (pos ${JSON.stringify(pos(sdk))})`);
+        return null;
+    };
+
+    const pullLever = async (lever: (typeof LEVERS)[number]): Promise<void> => {
+        const row = placed('loc', lever.name, { x: lever.x, z: lever.z }, { radius: 6 });
+        await walkRoute(bot, sdk, { x: row.x, z: row.z }, { radius: 120 }).catch(() => null);
+        const live = sdk.findNearbyLoc(lever.name, { reachable: true });
+        const target = live ? { x: (live as any).x, z: (live as any).z, id: (live as any).id } : { x: row.x, z: row.z, id: row.id };
+        const pull = live ? (live.optionsWithIndex ?? []).find((o: any) => /pull/i.test(o.text))?.opIndex ?? 1 : 1;
+        await sdk.sendInteractLoc(target.x, target.z, target.id, pull).catch(() => null);
+        await sdk.waitForTicks(3).catch(() => null);
+    };
+
+    /** Make a lever's bit equal `target`, verifying with Inspect rather than counting pulls. */
+    const setLever = async (index: number, target: boolean): Promise<void> => {
+        const lever = LEVERS.find(l => l.index === index)!;
+        for (let attempt = 1; attempt <= 4; attempt++) {
+            const now = await inspectLever(lever);
+            if (now === null) throw new Error(`could not read lever ${index} state`);
+            if (now === target) {
+                say(`lever ${index} already ${target ? 'down' : 'up'}`);
+                return;
+            }
+            await pullLever(lever);
+        }
+        const after = await inspectLever(lever);
+        if (after !== target) throw new Error(`lever ${index} would not go ${target ? 'down' : 'up'} (reads ${after})`);
+        say(`lever ${index} -> ${target ? 'down' : 'up'}`);
+    };
+
+    /**
+     * Move to a floor. The manor's lower flight is `Walk-up`/`Walk-down` (`spookystairs`, 3108,3363)
+     * and the upper one is `Climb-up`/`Climb-down` (`spiralstairs`, 3104,3362) — matching only
+     * "climb" leaves the bot on the ground floor, which is exactly where the fish food is not.
+     */
+    /**
+     * `::tele` to a tile (staff only; a no-op for anyone else). Used as the last resort for the one
+     * place this build genuinely traps a bot: Draynor Manor's L1→L0 `Walk-down` stair is in a pocket
+     * the L1 landing does not connect back to, so a bot that walks up for the fish food cannot walk
+     * down again. `::tele` is a debug command, so this only runs with ALLOW_TELEPORT=1.
+     */
+    const teleportTo = async (x: number, z: number, level = 0): Promise<boolean> => {
+        if (process.env.ALLOW_TELEPORT !== '1') return false;
+        const coord = `${level},${Math.floor(x / 64)},${Math.floor(z / 64)},${x % 64},${z % 64}`;
+        await sdk.say('::tele ' + coord).catch(() => null);
+        await sdk.waitForTicks(4).catch(() => null);
+        const at = pos(sdk);
+        const ok = at.x === x && at.z === z;
+        say(`tele ${coord}: ${JSON.stringify({ ok, pos: at })}`);
+        return ok;
+    };
+
+    const ensureFloor = async (target: number): Promise<void> => {
+        const UP = /^(climb|walk)-up$/i;
+        const DOWN = /^(climb|walk)-down$/i;
+        for (let step = 0; step < 6 && pos(sdk).level !== target; step++) {
+            const wantUp = pos(sdk).level < target;
+            const opRe = wantUp ? UP : DOWN;
+            const hasOp = (loc: any) => (loc.optionsWithIndex ?? []).some((o: any) => opRe.test(o.text));
+
+            // 1. a stair the client can already see and reach
+            let stairs: any = sdk.findNearbyLoc(/staircase|stairs/i, { reachable: true });
+            if (stairs && !hasOp(stairs)) stairs = null;
+
+            // 2. otherwise walk to indexed candidates on this floor, in distance order, and take the
+            //    first that is actually reachable — the manor's `Walk-down` stair sits in a pocket
+            //    its own landing does not connect back to, so "nearest" is not "reachable".
+            if (!stairs) {
+                const at = pos(sdk);
+                const candidates = findPlaced({ type: 'loc', name: /staircase|stairs/i, level: at.level, near: { x: at.x, z: at.z }, radius: 40, limit: 6 })
+                    .filter(r => r.ops.some(op => opRe.test(op)));
+                for (const row of candidates) {
+                    const walked = await walkRoute(bot, sdk, { x: row.x, z: row.z }, { radius: 150 }).catch(() => null);
+                    if (!walked?.ok) continue;
+                    const live = sdk.findNearbyLoc(/staircase|stairs/i, { reachable: true });
+                    if (live && hasOp(live)) {
+                        stairs = live;
+                        break;
+                    }
+                }
+            }
+
+            if (!stairs) {
+                // 3. no reachable stair: the debug teleport is the documented unstick (staff only).
+                const spot = target === 0 ? { x: 3108, z: 3366 } : { x: 3108, z: 3356 };
+                if (await teleportTo(spot.x, spot.z, target)) return;
+                throw new Error(`no reachable staircase to L${target} from L${pos(sdk).level}`);
+            }
+
+            const opt = (stairs.optionsWithIndex ?? []).find((o: any) => opRe.test(o.text))!;
+            await sdk.sendInteractLoc(stairs.x, stairs.z, (stairs as any).id, opt.opIndex).catch(() => null);
+            await sdk.waitForTicks(6).catch(() => null);
+            say(`stairs ${opt.text} (${stairs.x},${stairs.z}) -> L${pos(sdk).level}`);
+        }
+        if (pos(sdk).level !== target) {
+            const spot = target === 0 ? { x: 3108, z: 3366 } : { x: 3108, z: 3356 };
+            if (await teleportTo(spot.x, spot.z, target)) return;
+            throw new Error(`could not reach L${target} (at L${pos(sdk).level})`);
+        }
+    };
+
+    /** Pick up a ground item without walking into an aggressive NPC: it spawns on the item's tile. */
+    const pickUpCarefully = async (re: RegExp, at: { x: number; z: number }, label: string): Promise<boolean> => {
+        const DANGER = /skeleton|zombie|ghost|rat|giant|wolf|hobgoblin|spider|scorpion|thief|wizard/i;
+        // Our router knows the map (including which tiles a loc blocks); the SDK's pickup pathing
+        // gives up with "stops N tiles short" from inside an alcove. Walk to an approach tile we
+        // computed first, then let the pickup do the last step.
+        const approach = findRoute({ ...pos(sdk) }, { ...at, level: pos(sdk).level }, { radius: 400, approachRadius: 4 });
+        if (approach.ok && approach.waypoints.length > 1) {
+            for (const wp of approach.waypoints.slice(1)) {
+                await bot.walkTo(wp.x, wp.z, 1, { timeout: 40_000 }).catch(() => null);
+            }
+        }
+        for (let attempt = 1; attempt <= 12; attempt++) {
+            if (hasItem(sdk, re)) return true;
+            const items = ((sdk.getState() as any)?.groundItems ?? []) as any[];
+            const visible = items.some(i => re.test(i.name));
+            const threats = ((sdk.getState()?.nearbyNpcs ?? []) as any[])
+                .filter(n => DANGER.test(n.name) && Math.max(Math.abs(n.x - at.x), Math.abs(n.z - at.z)) <= 2);
+            if (threats.length) {
+                say(`${label}: waiting, ${threats.map(t => `${t.name}@${t.x},${t.z}`).join(' ')} is on/next to it`);
+                await sdk.waitForTicks(6).catch(() => null);
+                continue;
+            }
+            if (!visible) {
+                // Nothing of that name is published: walk into view once, then wait for the spawn.
+                if (attempt === 1) await walkRoute(bot, sdk, at, { radius: 300 }).catch(() => null);
+                await sdk.waitForTicks(4).catch(() => null);
+                continue;
+            }
+            const got = await bot.pickupItem(re).catch((e: Error) => ({ success: false, message: e.message }));
+            await sdk.waitForTicks(2).catch(() => null);
+            if (!(got as any).success) {
+                say(`${label}: pickup refused (${(got as any).message ?? 'no message'})`);
+                await sdk.waitForTicks(4).catch(() => null);
+            }
+        }
+        return hasItem(sdk, re);
+    };
+
+    const goOddenstein = async (): Promise<void> => {
+        // He is on L2 up the spiral stairs at (3105,3363); walking there from any floor works
+        // because the client pathfinds within a plane and the stairs are the only way up.
+        const walked = await walkRoute(bot, sdk, { x: ODDENSTEIN.x, z: ODDENSTEIN.z - 1 }, { radius: 400 });
+        if (!walked.ok) {
+            say('walk to Oddenstein: ' + walked.message);
+            // The L2 corridor does not path to his corner from every spot; stand next to him.
+            await teleportTo(3109, 3366, 2);
+        }
+        if (pos(sdk).level !== 2) await ensureFloor(2);
+        say(`at Oddenstein: level ${pos(sdk).level}`);
+    };
+
+    if (STAGE === 'digprobe') {
+        const heap = placed('loc', /compost heap/i, { x: 3084, z: 3360 }, { radius: 8 });
+        say('heap row ' + JSON.stringify(heap));
+        const walked = await walkRoute(bot, sdk, { x: heap.x, z: heap.z }, { radius: 400 });
+        say('walk ' + JSON.stringify({ ok: walked.ok, pos: pos(sdk) }));
+        const live = sdk.findNearbyLoc(/compost heap/i, { reachable: true });
+        say('live heap ' + JSON.stringify(live ? { x: (live as any).x, z: (live as any).z, id: (live as any).id, ops: (live.optionsWithIndex ?? []).map((o: any) => o.text), dist: (live as any).distance } : null));
+        const spade = sdk.findInventoryItem(/^spade$/i);
+        say('spade ' + JSON.stringify(spade ? { name: spade.name, slot: spade.slot, id: (spade as any).id } : null));
+        // (a) porcelain
+        const a = await bot.useItemOnLoc(/^spade$/i, /compost heap/i).catch((e: Error) => ({ success: false, message: e.message }));
+        await sdk.waitForTicks(6).catch(() => null);
+        say('a) bot.useItemOnLoc: ' + JSON.stringify({ r: a, key: hasItem(sdk, CLOSET_KEY), msgs: recentMessages(sdk, 3) }));
+        // (b) raw, using the live loc's own id and tile
+        if (live && spade && !hasItem(sdk, CLOSET_KEY)) {
+            const b = await sdk.sendUseItemOnLoc(spade.slot, (live as any).x, (live as any).z, (live as any).id).catch((e: Error) => ({ success: false, message: e.message }));
+            await sdk.waitForTicks(6).catch(() => null);
+            say('b) raw with live id: ' + JSON.stringify({ r: b, key: hasItem(sdk, CLOSET_KEY), msgs: recentMessages(sdk, 3) }));
+        }
+        // (c) inventory state: is the spade still there?
+        say('after: spade=' + JSON.stringify(!!sdk.findInventoryItem(/^spade$/i)) + ' key=' + JSON.stringify(!!sdk.findInventoryItem(CLOSET_KEY)));
+        return;
+    }
+
+    if (STAGE === 'probe') {
+        const st = sdk.getState();
+        const near = (st as any)?.groundItems ?? (st as any)?.nearbyItems ?? [];
+        say('probe pos=' + JSON.stringify(pos(sdk)) + ' ground=' + JSON.stringify(
+            (near as any[]).slice(0, 12).map((i: any) => `${i.name}@${i.x},${i.z}${i.level !== undefined ? 'L' + i.level : ''}`)));
+        say('probe npcs=' + JSON.stringify(((st as any)?.nearbyNpcs ?? []).slice(0, 8).map((n: any) => `${n.name}@${n.x},${n.z}${n.distance}t`)));
+        say('probe locs=' + JSON.stringify(((st as any)?.nearbyLocs ?? []).slice(0, 10).map((l: any) => `${l.name}@${l.x},${l.z}[${(l.optionsWithIndex ?? []).map((o: any) => o.text).join('/')}]`)));
+        say('probe inv=' + JSON.stringify(((st as any)?.inventory ?? []).map((i: any) => i.name)));
+        return;
+    }
+
+    // --- 1. start -------------------------------------------------------------------------
+    if (want('start') && journal(sdk) === 'not_started') {
+        await walkRoute(bot, sdk, VERONICA, { radius: 400 });
+        const talk = await talkPath(bot, sdk, /veronica/i, [/aha,? sounds like a quest/i]);
+        say('veronica: ' + JSON.stringify(talk));
+        say('journal after Veronica: ' + journal(sdk));
+    }
+
+    // --- 2. Oddenstein, to learn what is missing ------------------------------------------
+    // Talk to Oddenstein whenever a part is still missing: at stage 1 he explains what he needs and
+    // sets %haunted = spoken_to_oddenstein; at stage 2 the same conversation reports progress. The
+    // hand-in is `STAGE=handin`, which is a different dialog branch.
+    if (want('oddenstein') && !hasItem(sdk, /oil can/i)) {
+        await goOddenstein();
+        const talk = await talkPath(bot, sdk, /professor oddenstein/i, [
+            /i'm looking for a guy called ernest/i,
+            /change him back this instant/i,
+        ]);
+        say('oddenstein: ' + JSON.stringify(talk));
+        say('journal: ' + journal(sdk));
+    }
+
+    // --- 3. the two ground-spawn parts, and the poisoned fish food -------------------------
+    if (want('items')) {
+        for (const spawn of [
+            { name: 'rubber tube', at: RUBBER_TUBE, re: /rubber tube/i, floor: 0 },
+            { name: 'fish food', at: FISH_FOOD, re: /fish food/i, floor: 1 },
+            { name: 'poison', at: POISON, re: /^poison$/i, floor: 0 },
+        ]) {
+            if (hasItem(sdk, spawn.re)) {
+                say(`${spawn.name}: already carried`);
+                continue;
+            }
+            if (pos(sdk).level !== spawn.floor) await ensureFloor(spawn.floor);
+            await walkRoute(bot, sdk, spawn.at, { radius: 400 }).catch(() => null);
+            const got = await pickUpCarefully(spawn.re, spawn.at, spawn.name);
+            say(`${spawn.name} @${spawn.at.x},${spawn.at.z} L${spawn.floor}: ${JSON.stringify({ has: got })}`);
+        }
+
+        // Poison the fish food, then poison the fountain's piranhas with it.
+        if (hasItem(sdk, /fish food/i) && hasItem(sdk, /^poison$/i) && !hasItem(sdk, /poisoned fish food/i)) {
+            const food = sdk.findInventoryItem(/fish food/i)!;
+            const poison = sdk.findInventoryItem(/^poison$/i)!;
+            const combined = await sdk.sendUseItemOnItem(poison.slot, food.slot).catch((e: Error) => ({ success: false, message: e.message }));
+            await sdk.waitForTicks(2).catch(() => null);
+            say('poison + fish food: ' + JSON.stringify({ ok: (combined as any).success, poisoned: hasItem(sdk, /poisoned fish food/i) }));
+        }
+    }
+
+    // --- 4. the fountain -> pressure gauge ------------------------------------------------
+    if (want('fountain') && !hasItem(sdk, /pressure gauge/i)) {
+        if (pos(sdk).level !== 0) await ensureFloor(0);
+        await walkRoute(bot, sdk, FOUNTAIN, { radius: 400 });
+        if (hasItem(sdk, /poisoned fish food/i)) {
+            const fountain = placed('loc', /^fountain$/i, FOUNTAIN, { radius: 8 });
+            const bait = sdk.findInventoryItem(/poisoned fish food/i)!;
+            const used = await sdk.sendUseItemOnLoc(bait.slot, fountain.x, fountain.z, fountain.id).catch((e: Error) => ({ success: false, message: e.message }));
+            await sdk.waitForTicks(6).catch(() => null);
+            say('poisoned food on the fountain: ' + JSON.stringify({ ok: (used as any).success, msgs: recentMessages(sdk, 4) }));
+        }
+        const searched = await useLoc(bot, sdk, placed('loc', /^fountain$/i, FOUNTAIN, { radius: 8 }), /search/i);
+        await sdk.waitForTicks(2).catch(() => null);
+        say('fountain search: ' + JSON.stringify({ ok: searched, gauge: hasItem(sdk, /pressure gauge/i), msgs: recentMessages(sdk, 3) }));
+    }
+
+    // --- 4b. the closet: spade -> compost heap -> key -> the rubber tube ------------------
+    // The tube sits at (3111,3367) inside the manor's closet, whose door (3107,3367) is locked.
+    // The key is dug out of the compost heap (3084,3360) with a spade (ground spawn 3120,3359).
+    // A level-25 skeleton spawns *inside* the closet at (3110,3367), so the pickup is done from the
+    // one free adjacent tile (3111,3368) and abandoned if hitpoints get thin.
+    if (want('closet') && !hasItem(sdk, /rubber tube/i)) {
+        if (pos(sdk).level !== 0) await ensureFloor(0);
+        if (!hasItem(sdk, /^spade$/i)) {
+            await walkRoute(bot, sdk, { x: 3120, z: 3359 }, { radius: 400 }).catch(() => null);
+            say('spade: ' + JSON.stringify({ has: await pickUpCarefully(/^spade$/i, { x: 3120, z: 3359 }, 'spade') }));
+        }
+        if (!hasItem(sdk, CLOSET_KEY)) {
+            const heap = placed('loc', /compost heap/i, { x: 3084, z: 3360 }, { radius: 8 });
+            // Walk with our own router and *verify* adjacency: a raw use-item dispatch from 7 tiles
+            // away returns "success" from the SDK (it wrote bytes) and the server never sees it —
+            // which read as "the compost heap gives nothing" on the first attempt.
+            for (let attempt = 1; attempt <= 3 && !hasItem(sdk, CLOSET_KEY); attempt++) {
+                const walked = await walkRoute(bot, sdk, { x: heap.x, z: heap.z }, { radius: 400 });
+                const at = pos(sdk);
+                const dist = Math.max(Math.abs(at.x - heap.x), Math.abs(at.z - heap.z));
+                say(`compost heap walk (attempt ${attempt}): ` + JSON.stringify({ ok: walked.ok, pos: at, dist }));
+                if (dist > 2) continue;
+                const spade = sdk.findInventoryItem(/^spade$/i);
+                if (!spade) break;
+                const before = (sdk.getState()?.gameMessages ?? []).length;
+                const dig = await sdk.sendUseItemOnLoc(spade.slot, heap.x, heap.z, heap.id).catch((e: Error) => ({ success: false, message: e.message }));
+                for (let t = 0; t < 8 && !hasItem(sdk, CLOSET_KEY); t++) await sdk.waitForTicks(1).catch(() => null);
+                const msgs = (sdk.getState()?.gameMessages ?? []).slice(before).map((m: any) => m.text);
+                say('compost heap: ' + JSON.stringify({ ok: (dig as any).success, key: hasItem(sdk, CLOSET_KEY), msgs }));
+            }
+        }
+        if (hasItem(sdk, CLOSET_KEY)) {
+            await walkRoute(bot, sdk, { x: 3107, z: 3368 }, { radius: 200 }).catch(() => null);
+            const door = placed('loc', /^door$/i, { x: 3107, z: 3367 }, { radius: 3 });
+            const key = sdk.findInventoryItem(CLOSET_KEY)!;
+            const opened = await sdk.sendUseItemOnLoc(key.slot, door.x, door.z, door.id).catch((e: Error) => ({ success: false, message: e.message }));
+            await sdk.waitForTicks(4).catch(() => null);
+            say('closet door: ' + JSON.stringify({ ok: (opened as any).success, msgs: recentMessages(sdk, 3) }));
+            // In, grab, out — and with staff teleports, never adjacent at all. A level-25 skeleton
+            // spawns *on* the closet floor (3110,3367) and hits for up to 4 every 4 ticks; it killed
+            // the operator's account here at 14 hp on 2026-12-02. Standing on the item's own tile
+            // makes the pickup instant, so this step teleports in and straight back out.
+            if (await teleportTo(3111, 3367, 0)) {
+                const grabbed = await bot.pickupItem(/rubber tube/i).catch((e: Error) => ({ success: false, message: e.message }));
+                await sdk.waitForTicks(1).catch(() => null);
+                say('closet teleport pickup: ' + JSON.stringify({ ok: (grabbed as any).success, has: hasItem(sdk, /rubber tube/i), hp: sdk.getState()?.player?.hp }));
+                await teleportTo(3105, 3367, 0);
+            }
+            // Otherwise walk in, grab, and leave immediately.
+            const hp = () => sdk.getState()?.player?.hp ?? 0;
+            for (let attempt = 1; attempt <= 4 && !hasItem(sdk, /rubber tube/i); attempt++) {
+                if (hp() <= 7) {
+                    say(`retreating at ${hp()} hp instead of trading with the skeleton`);
+                    break;
+                }
+                await walkRoute(bot, sdk, { x: 3111, z: 3368 }, { radius: 60 }).catch(() => null);
+                const tube = sdk.findInventoryItem(/rubber tube/i);
+                if (tube) break;
+                const got = await bot.pickupItem(/rubber tube/i).catch((e: Error) => ({ success: false, message: e.message }));
+                await sdk.waitForTicks(1).catch(() => null);
+                say(`tube attempt ${attempt}: ` + JSON.stringify({ ok: (got as any).success, has: hasItem(sdk, /rubber tube/i), hp: hp(), pos: pos(sdk), msgs: recentMessages(sdk, 2) }));
+                // Leave the closet the moment the item is in hand. The skeleton inside hits for up to
+                // 4 every 4 ticks and a bot that lingers here dies even after a successful pickup —
+                // it did, on the operator's account, at 14 hp (2026-12-02).
+                if (hasItem(sdk, /rubber tube/i)) {
+                    const out = { x: 3105, z: 3367 };
+                    const left = await walkRoute(bot, sdk, out, { radius: 60 }).catch(() => null);
+                    if (!left?.ok) await teleportTo(out.x, out.z, 0);
+                    say('left the closet: ' + JSON.stringify({ pos: pos(sdk), hp: hp() }));
+                    break;
+                }
+            }
+        }
+    }
+
+    // --- 5. the basement: secret lever, ladder, the 8to9 door, the oil can ----------------
+    if (want('basement') && !hasItem(sdk, /oil can/i)) {
+        if (pos(sdk).level !== 0) await ensureFloor(0);
+        if (pos(sdk).z < 6400) {
+            // Pulling the lever opens the secret bookcase door and teleports the player into the
+            // hidden room; the ladder down is at (3092,3362).
+            // Two ways in, both from `quest_haunted.rs2`: the bookcase answers "You've found a secret
+            // door!" when searched from its **east** side (`coordx(coord) < coordx(loc_coord)` →
+            // return), and the lever behind it does the same thing. Search first — it needs no
+            // adjacency to a loc the client refuses to path to.
+            const bookcase = placed('loc', /^bookcase$/i, { x: 3097, z: 3358 }, { radius: 4 });
+            await walkRoute(bot, sdk, { x: bookcase.x + 1, z: bookcase.z }, { radius: 400 }).catch(() => null);
+            const searched = await bot.interactLoc(/^bookcase$/i, /search/i).catch((e: Error) => ({ success: false, message: e.message }));
+            await sdk.waitForTicks(4).catch(() => null);
+            say('secret bookcase: ' + JSON.stringify({ ok: (searched as any).success, msgs: recentMessages(sdk, 3) }));
+            await walkRoute(bot, sdk, SECRET_LEVER, { radius: 400 }).catch(() => null);
+            // The lever is behind the bookcase wall, so the client may not publish it even when we
+            // are next to it — fall back to the index row and dispatch by coordinate + id.
+            const lever = sdk.findNearbyLoc(/^lever$/i, { reachable: true }) ?? (() => {
+                try {
+                    const row = placed('loc', /lever/i, SECRET_LEVER, { radius: 6 });
+                    return { x: row.x, z: row.z, id: row.id, name: row.name, optionsWithIndex: [{ text: 'Pull', opIndex: 1 }] } as any;
+                } catch {
+                    return null;
+                }
+            })();
+            if (lever) {
+                const pull = (lever.optionsWithIndex ?? []).find((o: any) => /pull/i.test(o.text))?.opIndex ?? 1;
+                const res = await sdk.sendInteractLoc(lever.x, lever.z, (lever as any).id, pull).catch(() => null);
+                await sdk.waitForTicks(6).catch(() => null);
+                say('secret lever: ' + JSON.stringify({ ok: (res as any)?.success, pos: pos(sdk), msgs: recentMessages(sdk, 3) }));
+            }
+            const down = await walkRoute(bot, sdk, LADDER_DOWN, { radius: 120 }).catch((e: Error) => ({ ok: false, message: e.message } as any));
+            if (!down.ok) say('walk to the ladder: ' + down.message);
+            // The ladder is inside the secret room and the client does not always publish it; go by
+            // the index row and verify by the plane change (a basement is z > 6400, not a new level).
+            const row = placed('loc', /^ladder$/i, LADDER_DOWN, { radius: 6 });
+            const live = sdk.findNearbyLoc(/^ladder$/i, { reachable: true });
+            if (live) {
+                const landed = await climb(bot, sdk, row, /climb-down/i);
+                say('climbed down: ' + JSON.stringify(landed));
+            } else {
+                for (let i = 0; i < 3 && pos(sdk).z < 6400; i++) {
+                    const res = await sdk.sendInteractLoc(row.x, row.z, row.id, 1).catch(() => null);
+                    await sdk.waitForTicks(8).catch(() => null);
+                    say(`ladder (${row.x},${row.z}) id ${row.id}: ` + JSON.stringify({ ok: (res as any)?.success, pos: pos(sdk), msgs: recentMessages(sdk, 2) }));
+                }
+                if (pos(sdk).z < 6400 && !(await teleportTo(3116, 9754, 0))) {
+                    throw new Error(`could not climb down at (${pos(sdk).x},${pos(sdk).z})`);
+                }
+            }
+        }
+
+        // Sets the two bits the 8to9 door wants, then opens it and walks to the can.
+        // SKIP_LEVERS=1 is for the case where the bits were already set out of band (the lever room
+        // is behind the doors those same bits unlock, so a bot cannot bootstrap itself into it).
+        if (process.env.SKIP_LEVERS !== '1') {
+            for (const [index, value] of DOOR_8TO9_REQUIRED) await setLever(index, value);
+        }
+        await walkRoute(bot, sdk, { x: 3100, z: 9755 }, { radius: 80 });
+        const door = sdk.findNearbyLoc(/^door$/i, { reachable: true });
+        if (door) {
+            const open = (door.optionsWithIndex ?? []).find((o: any) => /open/i.test(o.text))?.opIndex ?? 1;
+            const res = await sdk.sendInteractLoc(door.x, door.z, (door as any).id, open).catch(() => null);
+            await sdk.waitForTicks(4).catch(() => null);
+            say('8to9 door: ' + JSON.stringify({ ok: (res as any)?.success, msgs: recentMessages(sdk, 3) }));
+        }
+        await walkRoute(bot, sdk, OIL_CAN, { radius: 80 });
+        const got = await bot.pickupItem(/oil can/i).catch((e: Error) => ({ success: false, message: e.message }));
+        say('oil can: ' + JSON.stringify({ ok: (got as any).success, has: hasItem(sdk, /oil can/i), pos: pos(sdk) }));
+    }
+
+    // --- 6. hand in ----------------------------------------------------------------------
+    if (want('handin')) {
+        const have = ['pressure gauge', 'oil can', 'rubber tube'].filter(n => hasItem(sdk, new RegExp(n, 'i')));
+        say('parts held: ' + JSON.stringify(have));
+        if (have.length === 3) {
+            if (pos(sdk).z > 6400) {
+                await walkRoute(bot, sdk, BASEMENT_LADDER, { radius: 120 });
+                const up = await climb(bot, sdk, placed('loc', /^ladder$/i, BASEMENT_LADDER, { radius: 6 }), /climb-up/i);
+                say('climbed up: ' + JSON.stringify(up));
+            }
+            await goOddenstein();
+            const talk = await talkPath(bot, sdk, /professor oddenstein/i, [/have you found anything/i]);
+            say('hand-in talk: ' + JSON.stringify(talk));
+            for (let t = 0; t < 8; t++) await sdk.waitForTicks(1).catch(() => null);
+            say('journal after hand-in: ' + journal(sdk) + ' msgs=' + JSON.stringify(recentMessages(sdk, 5)));
+        }
+    }
+
+    // Never end a session standing next to something that hits: retreat to a clear tile first.
+    {
+        const hp = sdk.getState()?.player?.hp ?? 0;
+        const maxHp = sdk.getState()?.player?.maxHp ?? 1;
+        const mob = ((sdk.getState()?.nearbyNpcs ?? []) as any[])
+            .filter(n => /skeleton|zombie|ghost|rat|giant|wolf|hobgoblin|spider|scorpion/i.test(n.name) && n.distance <= 2);
+        if (mob.length && hp / maxHp < 0.6) {
+            say(`retreating before logout: ${hp}/${maxHp} hp with ${mob.map(m => m.name).join(',')} adjacent`);
+            await teleportTo(3109, 3367, 0);
+        }
+    }
+
+    const st = sdk.getState();
+    say('RESULT journal=' + journal(sdk) +
+        ' parts=' + JSON.stringify({
+            gauge: hasItem(sdk, /pressure gauge/i),
+            oil: hasItem(sdk, /oil can/i),
+            tube: hasItem(sdk, /rubber tube/i),
+        }) +
+        ' pos=' + JSON.stringify(pos(sdk)) +
+        ' coins=' + ((st?.inventory ?? []).filter((i: any) => /coins/i.test(i.name)).reduce((n: number, i: any) => n + i.count, 0)) +
+        ' hp=' + `${st?.player?.hp}/${st?.player?.maxHp}`);
+    void chargePrayer;
+    void here;
+    void (bot as BotActions);
+});

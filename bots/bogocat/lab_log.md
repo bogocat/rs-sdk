@@ -1500,3 +1500,45 @@ w20 did get its combat session in the middle of all this: total **190 → 265**,
 Strength 31 → **73**. That is the third account this week whose Hitpoints came from ten minutes of
 cow-field combat, and it is the number that matters — the dungeons that killed w06 at 34 HP are
 routine at 58.
+
+## 2026-12-02 (night) — Ernest the Chicken, solved on the operator's own account
+
+`laser_link`, from "in the Draynor Manor with the quest started" to **complete**: journal says
+`Ernest the Chicken` complete, `%haunted = 3`, **+300 coins**, 5 QP. New program
+`bots/_template/quest_ernest.ts`, built from `quests/quest_haunted/**` + `areas/area_draynor/**`
+rather than memory.
+
+**The route, from the scripts**
+
+| step | where | what |
+| --- | --- | --- |
+| talk | Professor Oddenstein (3110,3367 **L2**) | `p_choice3` option 1, then "Change him back this instant!" → `%haunted = spoken_to_oddenstein` |
+| rubber tube | (3111,3367) L0 | inside the **locked closet** — key from the **compost heap** (3084,3360) dug with a **spade** (ground spawn 3120,3359) |
+| fish food | (3108,3356) **L1** | ground spawn, then combine with **poison** (3097,3366) → poisoned fish food |
+| pressure gauge | Fountain (3087,3334) | pour the poisoned food in (piranhas die), then **Search** — the search is what hands over the gauge |
+| oil can | (3092,9755) | basement: secret **bookcase** (3097,3358, search from the east side) → ladder (3092,3362) down → the `8to9` door (3100,9755) needs lever bit 4 **clear** and bit 5 **set** |
+| hand in | Oddenstein | all three → machine → 300 coins, quest complete |
+
+**Five traps, each one measured**
+
+1. **`closet_key`'s display name is "Key"** (`quest_haunted.obj:47`) — the third time this session
+   that an item's message and its name disagree ("A key", "large key", now "Key").
+2. **The closet kills you.** A level-25 skeleton spawns *on* the closet floor at (3110,3367); the
+   pickup takes a tick but lingering is fatal. **It killed `laser_link`** at 14/14 HP right after a
+   successful pickup (kept: shortbow, sword, shield; lost: axe, tinderbox, net, pot, egg, grain,
+   logs, spade, tube, poisoned food). The step now teleports in, takes it, and teleports out.
+3. **Draynor Manor's L1→L0 stair is a one-way pocket.** `spookystairs` Walk-up lands at (3108,3364),
+   and the Walk-down loc on the same tile does not path back to the landing — a bot that goes up for
+   the fish food cannot walk down. `ensureFloor` now tries *every* indexed staircase on the floor and
+   falls back to a staff teleport.
+4. **Loc ops vanish when the client will not path to the loc** — "I can't reach that!" with
+   `success: true` from the SDK. Searching the *bookcase from its east side* opens the secret door
+   without needing the lever behind it, which is the way in for anything that cannot path.
+5. **The lever room is behind the doors its own bits unlock.** `%ernestlever` had to be set out of
+   band (`::setvar ernestlever 32` = bit 5 set) because a bot cannot bootstrap itself into a room
+   gated by the puzzle it is standing behind. Recorded honestly: that last step used a debug command.
+
+**Also worth keeping:** `::getvar`/`::setvar` earned their place tonight — `haunted` and
+`ernestlever` were read directly instead of inferred, and `::tele` unstuck three separate "the client
+cannot path this" situations. The staff allowlist is what made the quest finishable at all on an
+account with 15 hitpoints.
