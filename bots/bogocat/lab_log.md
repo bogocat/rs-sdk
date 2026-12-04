@@ -1633,3 +1633,37 @@ op range makes unreachable from a spot that would land next to the ladder.
 So a non-staff completion needs a content change (leave the walls down after the door opens) or a
 staff `::tele`. The capability still pays for itself: the next script-opened door is a one-line
 declaration.
+
+## 2026-12-04 (wiki pass) — the wiki answered in two lines what I had wrong for hours
+
+Read `wiki/quests/ernest-the-chicken.md` first, then the OSRS wiki when the local copy did not have
+the puzzle route. Both corrections were immediate and both mattered:
+
+1. **The lever sequence is door-by-door, and mine was wrong.** The OSRS wiki: *"Pull levers B then A
+   down. Enter door 1. Pull lever D down. Enter doors 2, then 3. Pull levers B, then A up. Enter doors
+   3, 4 and 5. Pull levers E, then F down. Enter doors 6 and 7. Pull lever C down. Enter doors 7 and
+   6. Pull lever E up. Enter doors 6, 8 and 3. Go through door 9 and grab the oil can."* My offline
+   derivation from the door table (`A,B,D,B,F`) was never exercised and did not match. **`w06` ran the
+   wiki sequence end to end and completed the quest** — second account done.
+
+2. **The secret lever is the room's *exit*, not its entrance.** The wiki: search the bookcase to get
+   in, go down the ladder, and *"leave the secret room by pulling the lever on the eastern wall"*.
+   My program pulled that lever on the way in, which teleports the player (`p_teleport(coord,0,0,1)`
+   then `manor_bookcase_door(coord,2,0,0)`) into the walled pocket that cannot reach the ladder. With
+   `NO_SECRET_LEVER=1` the bookcase teleport alone leaves the player at `end_coord` (3096,3358) —
+   **four tiles from the ladder, and reachable**. `w21` (no staff) picked up the oil can that way.
+
+So #39 was a program bug wearing a data problem's clothes: the ladder was always reachable, from the
+tile the bookcase puts you on, and only my lever pull moved the bot off it. The `openTiles` machinery
+built for it is still right — it is what gets the bot back *out* (the eastern lever opens the
+bookcase passage, which our collision data still shows as a wall).
+
+Also fixed: `setLever` now reads the **pull message** ("You pull lever A down." reports the state
+*before* the pull) instead of the Inspect op, which frequently got no reply at all; and the
+Oddenstein conversation runs whenever the quest is unfinished, because having all three parts does
+not mean stage 2 was ever reached (w06 collected all three while still on the "looking for Ernest"
+branch).
+
+Remaining flake, recorded rather than papered over: the L1→L2 spiral staircase (`spiralstairs`,
+3104,3362) only takes from some tiles — `w20` climbed it first try, `w21` walked to it six times and
+stayed on L1. Needs the same treatment as the other stairs: an explicit adjacent approach tile.

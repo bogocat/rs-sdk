@@ -102,12 +102,35 @@ const CLOSET_KEY = /^key$/i;
  * A single fixed pattern cannot work: `1to2` wants bit 4 set while `8to9` wants it clear, so the
  * levers have to be changed *between* doors. Each entry is [lever index, the state it ends in].
  */
+/**
+ * The basement lever route, from the OSRS wiki (it is door-by-door, which no single bit pattern can
+ * be — `1to2` wants bit 4 set while `8to9` wants it clear):
+ *
+ *   Pull levers B then A down. Enter door 1.
+ *   Pull lever D down. Enter doors 2, then 3.
+ *   Pull levers B, then A up. Enter doors 3, 4 and 5.
+ *   Pull levers E, then F down. Enter doors 6 and 7.
+ *   Pull lever C down. Enter doors 7 and 6.
+ *   Pull lever E up. Enter doors 6, 8 and 3.
+ *   Go through door 9 and grab the oil can.
+ *
+ * `levera..leverf` are bits 0..5 (`param=lever_index`), "down" is the bit set. The state resets when
+ * you climb out of the basement (`reset_haunted_levers`), so a fresh entry starts all-clear; an
+ * account that has been down here before needs that reset first.
+ *
+ * An earlier version carried a sequence derived offline from the door table (A, B, D, B, F). It did
+ * not match the wiki and was never exercised — the ladder hop was blocked. This one is testable.
+ */
 const LEVER_SEQUENCE: Array<[index: number, value: boolean]> = [
-    [0, true],   // A down  (bit 0 set)
-    [1, true],   // B down  (bit 1 set) -> 4to7 opens
-    [3, true],   // D down  (bit 3 set) -> 4to5 / 5to6 open
-    [1, false],  // B up    (bit 1 clear)
-    [5, true],   // F down  (bit 5 set) -> 8to9 opens
+    [1, true],   // B down
+    [0, true],   // A down        -> door 1
+    [3, true],   // D down        -> doors 2, 3
+    [1, false],  // B up
+    [0, false],  // A up          -> doors 3, 4, 5
+    [4, true],   // E down
+    [5, true],   // F down        -> doors 6, 7
+    [2, true],   // C down        -> doors 7, 6
+    [4, false],  // E up          -> doors 6, 8, 3 -> door 9 -> oil can
 ];
 
 const pos = (sdk: BotSDK) => {
@@ -152,34 +175,44 @@ await runScript(async ({ bot, sdk }) => {
         await sdk.waitForTicks(3).catch(() => null);
     };
 
-    /** Make a lever's bit equal `target`, verifying with Inspect rather than counting pulls. */
+    /**
+     * Make a lever's bit equal `target`, using the *pull message* as the oracle.
+     *
+     * `[oploc1,_haunted_lever]` reports the state the lever was in **before** the pull — "You pull
+     * lever A down." means the bit was set and is now clear; "up" means it was clear and is now set.
+     * One message per pull, and it does not depend on the client publishing the loc: the Inspect op
+     * is a second interaction that often gets no reply at all (measured on w06).
+     */
     const setLever = async (index: number, target: boolean): Promise<void> => {
         const lever = LEVERS.find(l => l.index === index)!;
-        for (let attempt = 1; attempt <= 4; attempt++) {
-            const now = await inspectLever(lever);
-            if (now === null) throw new Error(`could not read lever ${index} state`);
-            if (now === target) {
-                say(`lever ${index} already ${target ? 'down' : 'up'}`);
+        for (let attempt = 1; attempt <= 3; attempt++) {
+            const row = placed('loc', lever.name, { x: lever.x, z: lever.z }, { radius: 6 });
+            await walkRoute(bot, sdk, { x: row.x, z: row.z }, { radius: 120 }).catch(() => null);
+            const live = sdk.findNearbyLoc(lever.name, { reachable: true });
+            const tile = live ? { x: (live as any).x, z: (live as any).z, id: (live as any).id } : { x: row.x, z: row.z, id: row.id };
+            const pull = live ? (live.optionsWithIndex ?? []).find((o: any) => /pull/i.test(o.text))?.opIndex ?? 1 : 1;
+
+            const before = (sdk.getState()?.gameMessages ?? []).length;
+            await sdk.sendInteractLoc(tile.x, tile.z, tile.id, pull).catch(() => null);
+            let reported: boolean | null = null;
+            for (let t = 0; t < 10 && reported === null; t++) {
+                await sdk.waitForTicks(1).catch(() => null);
+                const msgs = (sdk.getState()?.gameMessages ?? []).slice(before).map((m: any) => m.text).join(' | ');
+                const m = /pull lever [a-f] (up|down)/i.exec(msgs);
+                if (m) reported = /^up$/i.test(m[1]!);
+            }
+            if (reported === null) {
+                say(`lever ${index} (${row.x},${row.z}): no pull reply at ${JSON.stringify(pos(sdk))}`);
+                continue;
+            }
+            if (!reported === target) {
+                say(`lever ${index} -> ${target ? 'down' : 'up'}`);
                 return;
             }
-            await pullLever(lever);
         }
-        const after = await inspectLever(lever);
-        if (after !== target) throw new Error(`lever ${index} would not go ${target ? 'down' : 'up'} (reads ${after})`);
-        say(`lever ${index} -> ${target ? 'down' : 'up'}`);
+        throw new Error(`lever ${index} would not settle on ${target ? 'down' : 'up'}`);
     };
 
-    /**
-     * Move to a floor. The manor's lower flight is `Walk-up`/`Walk-down` (`spookystairs`, 3108,3363)
-     * and the upper one is `Climb-up`/`Climb-down` (`spiralstairs`, 3104,3362) — matching only
-     * "climb" leaves the bot on the ground floor, which is exactly where the fish food is not.
-     */
-    /**
-     * `::tele` to a tile (staff only; a no-op for anyone else). Used as the last resort for the one
-     * place this build genuinely traps a bot: Draynor Manor's L1→L0 `Walk-down` stair is in a pocket
-     * the L1 landing does not connect back to, so a bot that walks up for the fish food cannot walk
-     * down again. `::tele` is a debug command, so this only runs with ALLOW_TELEPORT=1.
-     */
     const teleportTo = async (x: number, z: number, level = 0): Promise<boolean> => {
         if (process.env.ALLOW_TELEPORT !== '1') return false;
         const coord = `${level},${Math.floor(x / 64)},${Math.floor(z / 64)},${x % 64},${z % 64}`;
@@ -325,10 +358,41 @@ await runScript(async ({ bot, sdk }) => {
         say('closet unstick: ' + JSON.stringify({ ok: (unlocked as any)?.success, pos: pos(sdk), msgs: recentMessages(sdk, 2) }));
     };
 
+    /**
+     * Leave the secret room the way the wiki says to: "leave the secret room by pulling the lever on
+     * the eastern wall". Without it the room has no walking exit (the bookcase teleport is one-way),
+     * which is exactly why a bot that climbed back up the ladder could not reach Oddenstein.
+     */
+    const leaveSecretRoom = async (): Promise<boolean> => {
+        const at = pos(sdk);
+        const inRoom = at.x >= 3086 && at.x <= 3097 && at.z >= 3355 && at.z <= 3366;
+        if (!inRoom) return false;
+        const lever = sdk.findNearbyLoc(/^lever$/i, { reachable: true });
+        if (!lever) {
+            say('no exit lever in view at ' + JSON.stringify(at));
+            return false;
+        }
+        const pull = (lever.optionsWithIndex ?? []).find((o: any) => /pull/i.test(o.text))?.opIndex ?? 1;
+        await sdk.sendInteractLoc(lever.x, lever.z, (lever as any).id, pull).catch(() => null);
+        await sdk.waitForTicks(6).catch(() => null);
+        say('pulled the exit lever: ' + JSON.stringify({ pos: pos(sdk) }));
+        // The lever opens the bookcase passage (`loc_change(inviswall, 3)` + `loc_add(hauntedbookcaseopen)`),
+        // but our collision data still has the bookcase as a wall — declare those two tiles open for
+        // the walk out, exactly the mechanism the ladder leg uses.
+        const BOOKCASE_TILES: Array<[number, number]> = [[3097, 3358], [3097, 3359], [3096, 3358], [3096, 3359]];
+        const out = await walkRoute(bot, sdk, { x: 3100, z: 3359 }, { radius: 120, openTiles: BOOKCASE_TILES }).catch(() => null);
+        say('left the secret room: ' + JSON.stringify({ ok: out?.ok, pos: pos(sdk) }));
+        return true;
+    };
+
     const goOddenstein = async (): Promise<void> => {
         // He is on L2 up the spiral stairs at (3105,3363); walking there from any floor works
         // because the client pathfinds within a plane and the stairs are the only way up.
         const walked = await walkRoute(bot, sdk, { x: ODDENSTEIN.x, z: ODDENSTEIN.z - 1 }, { radius: 400 });
+        if (!walked.ok && (await leaveSecretRoom())) {
+            const retry = await walkRoute(bot, sdk, { x: ODDENSTEIN.x, z: ODDENSTEIN.z - 1 }, { radius: 400 }).catch(() => null);
+            if (retry?.ok) return;
+        }
         if (!walked.ok) {
             say('walk to Oddenstein: ' + walked.message);
             // The L2 corridor does not path to his corner from every spot; stand next to him.
@@ -385,7 +449,10 @@ await runScript(async ({ bot, sdk }) => {
     // Talk to Oddenstein whenever a part is still missing: at stage 1 he explains what he needs and
     // sets %haunted = spoken_to_oddenstein; at stage 2 the same conversation reports progress. The
     // hand-in is `STAGE=handin`, which is a different dialog branch.
-    if (want('oddenstein') && !hasItem(sdk, /oil can/i)) {
+    // Run whenever the quest is unfinished: having all three parts does not mean stage 2 was reached
+    // (w06 collected all three while still on the "looking for Ernest" branch). At stage 2 the same
+    // conversation answers with the items branch and talkPath simply records an unmatched page.
+    if (want('oddenstein') && journal(sdk) !== 'complete') {
         await goOddenstein();
         const talk = await talkPath(bot, sdk, /professor oddenstein/i, [
             /i'm looking for a guy called ernest/i,
@@ -579,26 +646,32 @@ await runScript(async ({ bot, sdk }) => {
             const searched = await bot.interactLoc(/^bookcase$/i, /search/i).catch((e: Error) => ({ success: false, message: e.message }));
             await sdk.waitForTicks(4).catch(() => null);
             say('secret bookcase: ' + JSON.stringify({ ok: (searched as any).success, msgs: recentMessages(sdk, 3) }));
-            await walkRoute(bot, sdk, SECRET_LEVER, { radius: 400 }).catch(() => null);
-            // The lever is behind the bookcase wall, so the client may not publish it even when we
-            // are next to it — fall back to the index row and dispatch by coordinate + id.
-            const lever = sdk.findNearbyLoc(/^lever$/i, { reachable: true }) ?? (() => {
-                try {
-                    const row = placed('loc', /lever/i, SECRET_LEVER, { radius: 6 });
-                    return { x: row.x, z: row.z, id: row.id, name: row.name, optionsWithIndex: [{ text: 'Pull', opIndex: 1 }] } as any;
-                } catch {
-                    return null;
+            if (process.env.NO_SECRET_LEVER !== '1') {
+                // The lever teleports the player (`p_teleport(coord,0,0,1)` then
+                // `manor_bookcase_door(coord,2,0,0)`), which can land you inside a walled pocket; the
+                // bookcase search alone already puts you in the secret room at `end_coord` (3096,3358),
+                // four tiles from the ladder. `NO_SECRET_LEVER=1` leaves the lever alone.
+                if (process.env.NO_SECRET_LEVER !== '1') await walkRoute(bot, sdk, SECRET_LEVER, { radius: 400 }).catch(() => null);
+                // The lever is behind the bookcase wall, so the client may not publish it even when we
+                // are next to it — fall back to the index row and dispatch by coordinate + id.
+                const lever = sdk.findNearbyLoc(/^lever$/i, { reachable: true }) ?? (() => {
+                    try {
+                        const row = placed('loc', /lever/i, SECRET_LEVER, { radius: 6 });
+                        return { x: row.x, z: row.z, id: row.id, name: row.name, optionsWithIndex: [{ text: 'Pull', opIndex: 1 }] } as any;
+                    } catch {
+                        return null;
+                    }
+                })();
+                if (lever) {
+                    const pull = (lever.optionsWithIndex ?? []).find((o: any) => /pull/i.test(o.text))?.opIndex ?? 1;
+                    const res = await sdk.sendInteractLoc(lever.x, lever.z, (lever as any).id, pull).catch(() => null);
+                    await sdk.waitForTicks(6).catch(() => null);
+                    say('secret lever: ' + JSON.stringify({ ok: (res as any)?.success, pos: pos(sdk), msgs: recentMessages(sdk, 3) }));
                 }
-            })();
-            if (lever) {
-                const pull = (lever.optionsWithIndex ?? []).find((o: any) => /pull/i.test(o.text))?.opIndex ?? 1;
-                const res = await sdk.sendInteractLoc(lever.x, lever.z, (lever as any).id, pull).catch(() => null);
-                await sdk.waitForTicks(6).catch(() => null);
-                say('secret lever: ' + JSON.stringify({ ok: (res as any)?.success, pos: pos(sdk), msgs: recentMessages(sdk, 3) }));
+                // The secret room is split by wall-flag seams: from `end_coord` (3096,3358) the ladder's
+                // approach is 8 tiles away, but wandering west puts you in a pocket that cannot reach
+                // it. Re-anchor on the landing before routing.
             }
-            // The secret room is split by wall-flag seams: from `end_coord` (3096,3358) the ladder's
-            // approach is 8 tiles away, but wandering west puts you in a pocket that cannot reach
-            // it. Re-anchor on the landing before routing.
             let down = await walkRoute(bot, sdk, LADDER_DOWN, { radius: 120 }).catch((e: Error) => ({ ok: false, message: e.message } as any));
             if (!down.ok) {
                 await walkRoute(bot, sdk, { x: 3096, z: 3358 }, { radius: 120, openTiles: SECRET_ROOM_OPEN }).catch(() => null);
@@ -674,6 +747,8 @@ await runScript(async ({ bot, sdk }) => {
                 await walkRoute(bot, sdk, BASEMENT_LADDER, { radius: 120 });
                 const up = await climb(bot, sdk, placed('loc', /^ladder$/i, BASEMENT_LADDER, { radius: 6 }), /climb-up/i);
                 say('climbed up: ' + JSON.stringify(up));
+                // Out of the secret room via its own lever before trying to walk anywhere.
+                await leaveSecretRoom();
             }
             await goOddenstein();
             const talk = await talkPath(bot, sdk, /professor oddenstein/i, [/have you found anything/i]);
