@@ -28,8 +28,11 @@ const dirMap = new Int32Array(BuildArea.SIZE * BuildArea.SIZE);
 const distMap = new Int32Array(BuildArea.SIZE * BuildArea.SIZE);
 
 /** MOVE_GAMECLICK - walk to a tile. */
-export function findPathToTile(c: LiteClient, destX: number, destZ: number, running: boolean): boolean {
-    return route(c, destX, destZ, true, 0, 0, 0, 0, 0, 0, running);
+export function findPathToTile(
+    c: LiteClient, destX: number, destZ: number, running: boolean,
+    openTiles?: Array<[number, number]>,
+): boolean {
+    return route(c, destX, destZ, true, 0, 0, 0, 0, 0, 0, running, openTiles);
 }
 
 /** MOVE_OPCLICK - walk into reach of a loc, then the caller sends the OP packet. */
@@ -53,10 +56,53 @@ function route(
     locShape: number,
     forceapproach: number,
     type: number,
-    running = true
+    running = true,
+    openTiles?: Array<[number, number]>
 ): boolean {
     // Fold in any door/loc changes the server has sent since the last route.
     c.ensureCollision();
+
+    // Tiles a content script has *opened* at runtime. Some quest geometry is a literal wall in the
+    // map data (Draynor Manor's secret room is ringed by `inviswall` locs) and the only thing that
+    // makes it passable is a script: `manor_bookcase_door` does `loc_change(inviswall, 3)` when the
+    // bookcase is searched. The client cannot see that, so a caller who knows the door is open can
+    // name the tiles and they are treated as open for this route only — the flags are restored in
+    // the `finally` below so no other route inherits them.
+    const restore: Array<[number, number, number]> = [];
+    if (openTiles?.length) {
+        const map = c.collision[c.minusedlevel];
+        if (map) {
+            for (const [tx, tz] of openTiles) {
+                // `openTiles` are *world* tiles; the map's index is build-area relative.
+                const idx = CollisionMap.index(tx - c.mapBuildBaseX, tz - c.mapBuildBaseZ);
+                if (idx < 0 || idx >= map.flags.length) continue;
+                restore.push([idx, map.flags[idx]!, 0]);
+                map.flags[idx] = 0;
+            }
+        }
+    }
+    try {
+        return bfsRoute(c, dx, dz, tryNearest, locWidth, locLength, locAngle, locShape, forceapproach, type, running);
+    } finally {
+        const map = c.collision[c.minusedlevel];
+        if (map) for (const [idx, value] of restore) map.flags[idx] = value;
+    }
+}
+
+/** The BFS proper; `route` wraps it with the open-tile bookkeeping. */
+function bfsRoute(
+    c: LiteClient,
+    dx: number,
+    dz: number,
+    tryNearest: boolean,
+    locWidth: number,
+    locLength: number,
+    locAngle: number,
+    locShape: number,
+    forceapproach: number,
+    type: number,
+    running = true
+): boolean {
 
     const collisionMap = c.collision[c.minusedlevel];
     if (!collisionMap || !c.localPlayer) {

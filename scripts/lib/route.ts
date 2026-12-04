@@ -98,6 +98,15 @@ export type RouteOptions = {
      */
     penalty?: number;
     /**
+     * Tiles a content script has *opened* at runtime. Some quest geometry is a literal wall in the
+     * map data — Draynor Manor's secret room is ringed by `inviswall` locs — and the only thing that
+     * makes it passable is a script (`manor_bookcase_door` runs `loc_change(inviswall, 3)` when the
+     * bookcase is searched). The exported collision keeps the walls, so a caller who knows the door
+     * is open names the tiles and they are unmasked for this query only, exactly the way
+     * `initPathfinding` unmasks doors. Restored before returning, so nothing else inherits them.
+     */
+    openTiles?: Array<[number, number]>;
+    /**
      * Preferred side to approach a blocked destination from, as a unit direction — the client
      * enforces `forceapproach` on the loc's config (`gnome_caveentrance` is `forceapproach=west`),
      * so the nearest walkable tile is not necessarily one you can interact from. Candidates in
@@ -112,6 +121,20 @@ const DIRS: ReadonlyArray<readonly [number, number]> = [
 ];
 
 let ready = false;
+
+/** Every collision bit, for reconstructing a tile's flags on a runtime that offers no raw getter. */
+const COLLISION_BITS: number[] = Object.values(rsmod.CollisionFlag).filter(
+    (v): v is number => typeof v === 'number' && v !== 0,
+);
+
+/** Read a tile's raw flag word by testing each bit. */
+function readFlags(x: number, z: number, level: number): number {
+    let flags = 0;
+    for (const bit of COLLISION_BITS) {
+        if (rsmod.isFlagged(x, z, level, bit)) flags |= bit;
+    }
+    return flags;
+}
 
 /**
  * Initialise the collision snapshot. `initPathfinding` logs its load stats to stdout, which
@@ -411,6 +434,23 @@ export function toWaypoints(path: Tile[], level: number): Tile[] {
  */
 export function findRoute(from: Tile, to: Tile, options: RouteOptions = {}): RouteResult {
     ensureCollision();
+    const opened: Array<[number, number, number]> = [];
+    if (options.openTiles?.length) {
+        // rsmod has no raw flag getter, so the value is rebuilt by testing every bit — 22 calls per
+        // tile, and it lets the tile be restored exactly instead of left open for every later query.
+        for (const [tx, tz] of options.openTiles) {
+            opened.push([tx, tz, readFlags(tx, tz, from.level)]);
+            rsmod.__set(tx, tz, from.level, 0);
+        }
+    }
+    try {
+        return findRouteInner(from, to, options);
+    } finally {
+        for (const [tx, tz, flags] of opened) rsmod.__set(tx, tz, from.level, flags);
+    }
+}
+
+function findRouteInner(from: Tile, to: Tile, options: RouteOptions = {}): RouteResult {
     const radius = options.radius ?? 800;
     const approachRadius = options.approachRadius ?? 4;
     const level = from.level;

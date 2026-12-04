@@ -1067,10 +1067,45 @@ export class BotActions {
     }
 
     /** Walk to coordinates using pathfinding, auto-opening doors. Bounds the whole route with options.timeout (default 120s), refuses stale state, and aborts on cancellation or death. */
-    async walkTo(x: number, z: number, tolerance: number = 3, options: { timeout?: number } = {}): Promise<ActionResult> {
+    async walkTo(
+        x: number,
+        z: number,
+        tolerance: number = 3,
+        options: {
+            timeout?: number;
+            /**
+             * Tiles a content script has opened at runtime (a quest door the collision data still
+             * has as a wall). With these, the route is handed to the client directly — the SDK's own
+             * pathfinder works off the static snapshot and would refuse — and the client clears the
+             * named tiles for the duration of its BFS.
+             */
+            openTiles?: Array<[number, number]>;
+        } = {},
+    ): Promise<ActionResult> {
         const timeout = options.timeout ?? 120_000;
         if (!Number.isFinite(timeout) || timeout <= 0 || !Number.isFinite(tolerance) || tolerance < 0) {
             return { success: false, message: 'walkTo requires a positive finite timeout and a non-negative finite tolerance' };
+        }
+        if (options.openTiles?.length) {
+            // Skip the static pathfinder entirely: it cannot know about a script-opened door.
+            await this.dismissBlockingUI().catch(() => {});
+            const state = this.sdk.getState();
+            if (state?.player) {
+                const dist = Math.max(Math.abs(state.player.worldX - x), Math.abs(state.player.worldZ - z));
+                if (dist <= tolerance) return { success: true, message: 'Already at destination' };
+            }
+            const walked = await this.sdk.sendWalk(x, z, true, options.openTiles);
+            if (!walked.success) return walked;
+            const arrived = await this.sdk
+                .waitForCondition((s: any) => {
+                    const p = s?.player;
+                    if (!p) return false;
+                    return Math.max(Math.abs(p.worldX - x), Math.abs(p.worldZ - z)) <= tolerance;
+                }, timeout)
+                .then(() => true, () => false);
+            return arrived
+                ? { success: true, message: `Walked to (${x}, ${z}) through open tiles` }
+                : { success: false, message: `Did not reach (${x}, ${z}) through open tiles` };
         }
         return withExecutionDeadline(timeout, () => this._walkToRoute(x, z, tolerance), () => {
             const player = this.sdk.getState()?.player;

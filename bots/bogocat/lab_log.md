@@ -1607,3 +1607,29 @@ snapshot and the client treat the ladder's pocket as walled off, while the serve
 when the bookcase door opens. The fix is on the data side: export the secret room with its walls
 openable (or teach the exporter about `hauntedbookcaseopen`/`inviswall`), then `STAGE=basement` walks
 in and the derived lever sequence (A,B,D,B,F → mask 41) finishes the quest.
+
+## 2026-12-04 (later) — "script-opened tiles" as a capability, and the boundary it found
+
+The mechanic behind #39 recurs (Melzar's Maze, the Witch's House, any quest that `loc_change`s a wall
+away), so it is now a first-class capability rather than a Draynor special case:
+
+- `RouteOptions.openTiles` — unmask the named tiles for one query, restored in a `finally` (rsmod has
+  no raw flag getter, so the flags are rebuilt by bit-testing before being zeroed).
+- `walkTo(..., {openTiles})` / `sendWalk(..., openTiles)` — skip the static pathfinder and hand the
+  walk to the client, whose collision is the authoritative one.
+- `LiteClient.walkTo → findPathToTile → route` zeroes those tiles' flags for the client's own BFS.
+- `walkRoute(..., {openTiles})` threads it through both.
+
+Verified at the router: `(3090,3363) → (3092,3363)` unreachable plain, reachable with the
+declaration, **unreachable again afterwards** — no leaked state. Three tests added.
+
+**Then it found the real boundary.** With the client willing, the lite runner walks 2 tiles where it
+previously answered `client_rejected` — and the **server stops the walk at the same seam**. The
+Draynor secret room's `inviswall` collision is authoritative server-side too, so the room is genuinely
+teleport-only: in via `manor_bookcase_door`'s `p_teleport`, out via the lever. The oil can is a
+*positioning* problem, not a pathing one — and the lever's landing is `(pullX+2, pullZ+1)`, which the
+op range makes unreachable from a spot that would land next to the ladder.
+
+So a non-staff completion needs a content change (leave the walls down after the door opens) or a
+staff `::tele`. The capability still pays for itself: the next script-opened door is a one-line
+declaration.

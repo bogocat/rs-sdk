@@ -521,7 +521,15 @@ export type BotAction =
     | { type: 'clickComponentWithOption'; componentId: number; optionIndex: number; slot?: number; reason: string }
     | { type: 'acceptCharacterDesign'; reason: string }
     | { type: 'randomizeCharacterDesign'; reason: string }
-    | { type: 'walkTo'; x: number; z: number; running?: boolean; reason: string }
+    | {
+          type: 'walkTo';
+          x: number;
+          z: number;
+          running?: boolean;
+          /** Tiles to treat as passable for this walk only (a script-opened door the client cannot see). */
+          openTiles?: Array<[number, number]>;
+          reason: string;
+      }
     | { type: 'useInventoryItem'; slot: number; optionIndex: number; interfaceId?: number; reason: string }
     | { type: 'dropItem'; slot: number; reason: string }
     | { type: 'pickupItem'; x: number; z: number; itemId: number; reason: string }

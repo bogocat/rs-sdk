@@ -635,7 +635,7 @@ export class LiteClient {
     }
 
     /** Send a MOVE_GAMECLICK with a client-computed path. See movement.ts. */
-    walkTo(worldX: number, worldZ: number, running = false): WalkResult {
+    walkTo(worldX: number, worldZ: number, running = false, openTiles?: Array<[number, number]>): WalkResult {
         if (!this.localPlayer) {
             return { moved: false, outOfRange: false };
         }
@@ -656,7 +656,7 @@ export class LiteClient {
         const outOfRange = rawX < minBound || rawX > maxBound || rawZ < minBound || rawZ > maxBound;
         const destX = Math.max(minBound, Math.min(maxBound, rawX));
         const destZ = Math.max(minBound, Math.min(maxBound, rawZ));
-        return { moved: findPathToTile(this, destX, destZ, running), outOfRange };
+        return { moved: findPathToTile(this, destX, destZ, running, openTiles), outOfRange };
     }
 
     // ------------------------------------------------------ outgoing plumbing

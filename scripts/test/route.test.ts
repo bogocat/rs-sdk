@@ -198,3 +198,33 @@ describe('hostile awareness (danger as a price, not a wall)', () => {
         expect(withEmpty.dangerTiles).toBe(0);
     });
 });
+
+describe('script-opened tiles (a wall in the data that a quest script removes)', () => {
+    // Draynor Manor's secret room is ringed by map-placed `inviswall` locs; `manor_bookcase_door`
+    // removes them at runtime. The snapshot cannot know that, so a caller declares the tiles.
+    const ROOM: Array<[number, number]> = (() => {
+        const tiles: Array<[number, number]> = [];
+        for (let x = 3087; x <= 3096; x++) for (let z = 3356; z <= 3366; z++) tiles.push([x, z]);
+        return tiles;
+    })();
+
+    test('the pocket behind the secret door is sealed without the declaration', () => {
+        const r = findRoute({ x: 3090, z: 3363, level: 0 }, { x: 3092, z: 3363, level: 0 }, { radius: 40 });
+        expect(r.ok).toBe(false);
+    });
+
+    test('declaring the opened tiles opens exactly that route, and only for that query', () => {
+        const open = findRoute({ x: 3090, z: 3363, level: 0 }, { x: 3092, z: 3363, level: 0 }, { radius: 40, openTiles: ROOM });
+        expect(open.ok).toBe(true);
+        expect(open.tiles).toBe(2);
+        // Restored afterwards: nothing else inherits the opened walls.
+        const again = findRoute({ x: 3090, z: 3363, level: 0 }, { x: 3092, z: 3363, level: 0 }, { radius: 40 });
+        expect(again.ok).toBe(false);
+    });
+
+    test('the bookcase landing reaches the basement ladder once the room is declared open', () => {
+        const r = findRoute({ x: 3096, z: 3358, level: 0 }, { x: 3092, z: 3362, level: 0 }, { radius: 40, approachRadius: 2, openTiles: ROOM });
+        expect(r.ok).toBe(true);
+        expect(r.target).toEqual({ x: 3092, z: 3362, level: 0 });
+    });
+});

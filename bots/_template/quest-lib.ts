@@ -571,6 +571,8 @@ export async function walkRoute(
          * only corridor; it makes the cheap cases free and the expensive ones no worse.
          */
         avoidHostiles?: boolean;
+        /** Tiles a content script has opened at runtime (see sdk/actions.ts walkTo). */
+        openTiles?: Array<[number, number]>;
     } = {},
 ): Promise<{ ok: boolean; reached: { x: number; z: number }; waypoints: number; message?: string }> {
     const at = here(sdk);
@@ -601,7 +603,7 @@ export async function walkRoute(
         const route = findRoute(
             { x: from.x, z: from.z, level },
             { x: to.x, z: to.z, level },
-            { radius, preferDir: opts.preferDir, avoid },
+            { radius, preferDir: opts.preferDir, avoid, openTiles: opts.openTiles },
         );
         if (route.dangerTiles !== undefined && route.dangerTiles > 0) {
             console.log(`[walkRoute] route to (${to.x},${to.z}): ${route.tiles} tiles, ` +
@@ -616,7 +618,7 @@ export async function walkRoute(
         }
         waypointsSeen += remaining.length;
         for (const wp of remaining) {
-            const r = await bot.walkTo(wp.x, wp.z, 1, { timeout: opts.timeout ?? 120_000 }).catch((e: Error) => ({ success: false, message: e.message }));
+            const r = await bot.walkTo(wp.x, wp.z, 1, { timeout: opts.timeout ?? 120_000, openTiles: opts.openTiles }).catch((e: Error) => ({ success: false, message: e.message }));
             if (!r.success) {
                 console.log(`[walkRoute] leg to (${wp.x},${wp.z}) failed: ${(r as any).message} — re-planning`);
                 break;

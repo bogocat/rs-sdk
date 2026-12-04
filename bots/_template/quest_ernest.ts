@@ -62,6 +62,19 @@ const LADDER_DOWN = { x: 3092, z: 3362 };          // Climb-down -> (3116,9754)
 const OIL_CAN = { x: 3092, z: 9755 };
 const BASEMENT_LADDER = { x: 3117, z: 9754 };      // Climb-up -> (3092,3361)
 
+/**
+ * The secret room behind the bookcase is ringed by map-placed `inviswall` locs; the *only* thing
+ * that makes it walkable is `manor_bookcase_door` in `quest_haunted.rs2`, which the server runs when
+ * the bookcase is searched. Our collision snapshot (and therefore the client) still has the walls, so
+ * the tiles between the bookcase landing and the ladder are declared open for those walks.
+ * Derived from the room's shape: x 3088-3096, z 3358-3365.
+ */
+const SECRET_ROOM_OPEN: Array<[number, number]> = (() => {
+    const tiles: Array<[number, number]> = [];
+    for (let x = 3087; x <= 3096; x++) for (let z = 3356; z <= 3366; z++) tiles.push([x, z]);
+    return tiles;
+})();
+
 /** Levers by index (config `param=lever_index`) and the spawn the index believes they sit on. */
 const LEVERS: Array<{ name: RegExp; index: number; x: number; z: number }> = [
     { name: /^lever a$/i, index: 0, x: 3108, z: 9745 },
@@ -588,7 +601,7 @@ await runScript(async ({ bot, sdk }) => {
             // it. Re-anchor on the landing before routing.
             let down = await walkRoute(bot, sdk, LADDER_DOWN, { radius: 120 }).catch((e: Error) => ({ ok: false, message: e.message } as any));
             if (!down.ok) {
-                await walkRoute(bot, sdk, { x: 3096, z: 3358 }, { radius: 120 }).catch(() => null);
+                await walkRoute(bot, sdk, { x: 3096, z: 3358 }, { radius: 120, openTiles: SECRET_ROOM_OPEN }).catch(() => null);
                 down = await walkRoute(bot, sdk, LADDER_DOWN, { radius: 120 }).catch((e: Error) => ({ ok: false, message: e.message } as any));
             }
             if (!down.ok) say('walk to the ladder: ' + down.message);
@@ -599,7 +612,7 @@ await runScript(async ({ bot, sdk }) => {
             // Try each tile adjacent to the ladder that our snapshot thinks is reachable; the
             // client's own map can be stricter, so take the first one it actually walks to.
             for (const spot of [{ x: 3092, z: 3363 }, { x: 3091, z: 3362 }, { x: 3093, z: 3362 }, { x: 3092, z: 3361 }]) {
-                const w = await walkRoute(bot, sdk, spot, { radius: 120 }).catch(() => null);
+                const w = await walkRoute(bot, sdk, spot, { radius: 120, openTiles: SECRET_ROOM_OPEN }).catch(() => null);
                 const at = pos(sdk);
                 const adjacent = Math.max(Math.abs(at.x - 3092), Math.abs(at.z - 3362)) <= 1;
                 say(`ladder approach (${spot.x},${spot.z}): ` + JSON.stringify({ ok: w?.ok, pos: at, adjacent }));

@@ -646,7 +646,20 @@ export type BotAction =
     | { type: 'acceptCharacterDesign'; reason: string }
     // Randomize character appearance (gender, body parts, colors) with valid random values
     | { type: 'randomizeCharacterDesign'; reason: string }
-    | { type: 'walkTo'; x: number; z: number; running?: boolean; reason: string }
+    | {
+          type: 'walkTo';
+          x: number;
+          z: number;
+          running?: boolean;
+          /**
+           * Tiles to treat as passable for this walk only. Some quest geometry is a literal wall in
+           * the map data and is opened by a content script at runtime (Draynor Manor's secret room
+           * is ringed by `inviswall` locs that `manor_bookcase_door` removes); the client cannot see
+           * that, so the caller names the tiles it knows are open.
+           */
+          openTiles?: Array<[number, number]>;
+          reason: string;
+      }
     | { type: 'useInventoryItem'; slot: number; optionIndex: number; interfaceId?: number; reason: string }
     | { type: 'useEquipmentItem'; slot: number; optionIndex: number; reason: string }
     | { type: 'dropItem'; slot: number; reason: string }

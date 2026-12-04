@@ -50,7 +50,7 @@ export class ActionExecutor {
 
                 case 'walkTo': {
                     // walkTo already sets its own cross visual via projectTileToScreen
-                    const walk = this.client.walkTo(action.x, action.z, action.running ?? true);
+                    const walk = this.client.walkTo(action.x, action.z, action.running ?? true, action.openTiles);
                     if (!walk.moved) {
                         return walk.outOfRange
                             ? { success: false, message: `(${action.x}, ${action.z}) is outside the current build area and no path leads toward its edge`, phase: 'validation', reason: 'out_of_range' }

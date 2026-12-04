@@ -2289,7 +2289,7 @@ export class Client extends GameShell {
      * An out-of-scene destination is clamped to the edge and walked as a leg;
      * the result says so instead of pretending the whole route was found.
      */
-    walkTo(worldX: number, worldZ: number, running: boolean = false): WalkResult {
+    walkTo(worldX: number, worldZ: number, running: boolean = false, openTiles?: Array<[number, number]>): WalkResult {
         if (!this.ingame || !this.out || !this.localPlayer) {
             return { moved: false, outOfRange: false };
         }

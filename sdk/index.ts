@@ -1133,8 +1133,8 @@ export class BotSDK {
     }
 
     /** Send walk command to coordinates. */
-    async sendWalk(x: number, z: number, running: boolean = true): Promise<ActionResult> {
-        return this.sendAction({ type: 'walkTo', x, z, running, reason: 'SDK' });
+    async sendWalk(x: number, z: number, running: boolean = true, openTiles?: Array<[number, number]>): Promise<ActionResult> {
+        return this.sendAction({ type: 'walkTo', x, z, running, openTiles, reason: 'SDK' });
     }
 
     /** Interact with a location (tree, rock, door, etc). */
