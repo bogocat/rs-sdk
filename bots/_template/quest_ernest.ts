@@ -422,9 +422,12 @@ await runScript(async ({ bot, sdk }) => {
             await sdk.waitForTicks(6).catch(() => null);
             say('poisoned food on the fountain: ' + JSON.stringify({ ok: (used as any).success, msgs: recentMessages(sdk, 4) }));
         }
-        const searched = await useLoc(bot, sdk, placed('loc', /^fountain$/i, FOUNTAIN, { radius: 8 }), /search/i);
-        await sdk.waitForTicks(2).catch(() => null);
-        say('fountain search: ' + JSON.stringify({ ok: searched, gauge: hasItem(sdk, /pressure gauge/i), msgs: recentMessages(sdk, 3) }));
+        const fountainRow = placed('loc', /^fountain$/i, FOUNTAIN, { radius: 8 });
+        for (let attempt = 1; attempt <= 4 && !hasItem(sdk, /pressure gauge/i); attempt++) {
+            const searched = await useLoc(bot, sdk, fountainRow, /search/i);
+            await sdk.waitForTicks(3).catch(() => null);
+            say(`fountain search ${attempt}: ` + JSON.stringify({ ok: searched, gauge: hasItem(sdk, /pressure gauge/i), msgs: recentMessages(sdk, 3) }));
+        }
     }
 
     // --- 4b. the closet: spade -> compost heap -> key -> the rubber tube ------------------
@@ -524,7 +527,9 @@ await runScript(async ({ bot, sdk }) => {
     }
 
     // --- 5. the basement: secret lever, ladder, the 8to9 door, the oil can ----------------
+    let basementError: string | null = null;
     if (want('basement') && !hasItem(sdk, /oil can/i)) {
+      try {
         if (pos(sdk).level !== 0) await ensureFloor(0);
         await leaveClosetIfStuck();
         if (pos(sdk).z < 6400) {
@@ -591,8 +596,15 @@ await runScript(async ({ bot, sdk }) => {
             // the index row and verify by the plane change (a basement is z > 6400, not a new level).
             // Explicit approach tile: the ladder's neighbours inside the secret room are split by
             // wall seams, and generic routing lands in the wrong pocket (2 tiles away, refused).
-            await walkRoute(bot, sdk, { x: 3091, z: 3362 }, { radius: 120 }).catch(() => null);
-            say('ladder approach: ' + JSON.stringify(pos(sdk)));
+            // Try each tile adjacent to the ladder that our snapshot thinks is reachable; the
+            // client's own map can be stricter, so take the first one it actually walks to.
+            for (const spot of [{ x: 3092, z: 3363 }, { x: 3091, z: 3362 }, { x: 3093, z: 3362 }, { x: 3092, z: 3361 }]) {
+                const w = await walkRoute(bot, sdk, spot, { radius: 120 }).catch(() => null);
+                const at = pos(sdk);
+                const adjacent = Math.max(Math.abs(at.x - 3092), Math.abs(at.z - 3362)) <= 1;
+                say(`ladder approach (${spot.x},${spot.z}): ` + JSON.stringify({ ok: w?.ok, pos: at, adjacent }));
+                if (adjacent) break;
+            }
             const row = placed('loc', /^ladder$/i, LADDER_DOWN, { radius: 6 });
             const live = sdk.findNearbyLoc(/^ladder$/i, { reachable: true });
             if (live) {
@@ -634,6 +646,10 @@ await runScript(async ({ bot, sdk }) => {
         await walkRoute(bot, sdk, OIL_CAN, { radius: 80 });
         const got = await bot.pickupItem(/oil can/i).catch((e: Error) => ({ success: false, message: e.message }));
         say('oil can: ' + JSON.stringify({ ok: (got as any).success, has: hasItem(sdk, /oil can/i), pos: pos(sdk) }));
+      } catch (err) {
+        basementError = (err as Error).message;
+        say('basement BLOCKED: ' + basementError + ' (see #39)');
+      }
     }
 
     // --- 6. hand in ----------------------------------------------------------------------
@@ -664,6 +680,20 @@ await runScript(async ({ bot, sdk }) => {
             say(`retreating before logout: ${hp}/${maxHp} hp with ${mob.map(m => m.name).join(',')} adjacent`);
             await teleportTo(3109, 3367, 0);
         }
+    }
+
+    if (STAGE === 'verify') {
+        const st = sdk.getState();
+        say('VERIFY ' + JSON.stringify({
+            journal: journal(sdk),
+            gauge: hasItem(sdk, /pressure gauge/i),
+            oil: hasItem(sdk, /oil can/i),
+            tube: hasItem(sdk, /rubber tube/i),
+            coins: ((st?.inventory ?? []) as any[]).filter(i => /coins/i.test(i.name)).reduce((n: number, i: any) => n + i.count, 0),
+            pos: pos(sdk),
+            hp: `${st?.player?.hp}/${st?.player?.maxHp}`,
+        }));
+        return;
     }
 
     const st = sdk.getState();

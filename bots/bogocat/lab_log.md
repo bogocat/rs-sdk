@@ -1577,3 +1577,33 @@ final mask 41 = 0=T 1=F 2=F 3=T 4=F 5=T
 
 That is now data in `quest_ernest.ts` (`LEVER_SEQUENCE`), because a single fixed pattern cannot work:
 `1to2` wants bit 4 set while `8to9` wants it clear. Not yet exercised live — #39 blocks the room.
+
+## 2026-12-04 (fleet run) — four accounts, one blocker left
+
+Ran `quest_ernest.ts` on three more accounts, no staff, no teleports:
+
+| account | HP | got | stopped at |
+| --- | --- | --- | --- |
+| `laser_link` | 15 | **complete** — 300 coins, 5 QP | done (needed staff `::tele` for the basement) |
+| `w21` | 46 | spade, key, tube, **gauge**, secret door, lever — **in one session** | basement ladder (#39) |
+| `w20` | 60 | spade, key, tube, gauge, secret door, lever | basement ladder (#39) |
+| `w22` | 38 | tube, secret door, lever (fish food spawn was taken) | basement ladder (#39) |
+
+The surface half is now reproducible: three accounts, three different HP levels, the same program, no
+debug commands, and the only per-account work is banking a full inventory first. `w22` also caught
+the shared-spawn rule again — the fish food it needed had been taken by `w21` minutes earlier.
+
+Hardening this round:
+- the fountain **search is retried** (up to 4×): the gauge lands on the second attempt while the
+  poisoning message is still playing. It was a "did not work, re-run the whole stage" before.
+- the **basement leg is non-fatal**: it records `basementError` and the run still reports everything
+  else it achieved, instead of aborting before the summary.
+- `STAGE=verify` prints the whole state (journal, parts, coins, position, hp) in one line, so the
+  matrix above is a read, not an inference.
+
+**#39 is the only thing left** for a non-staff completion, and it is a data problem, not a program
+problem: Draynor Manor's secret room is exported with its `inviswall` collision in place, so both the
+snapshot and the client treat the ladder's pocket as walled off, while the server removes those walls
+when the bookcase door opens. The fix is on the data side: export the secret room with its walls
+openable (or teach the exporter about `hauntedbookcaseopen`/`inviswall`), then `STAGE=basement` walks
+in and the derived lever sequence (A,B,D,B,F → mask 41) finishes the quest.
