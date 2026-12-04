@@ -1542,3 +1542,38 @@ rather than memory.
 `ernestlever` were read directly instead of inferred, and `::tele` unstuck three separate "the client
 cannot path this" situations. The staff allowlist is what made the quest finishable at all on an
 account with 15 hitpoints.
+
+## 2026-12-04 — Ernest the Chicken, reproduced on a non-staff account (up to the basement)
+
+`w20` — no staff, no teleports, 60 HP — ran `quest_ernest.ts` from scratch and reached the basement
+ladder with **everything else in hand**:
+
+| step | evidence |
+| --- | --- |
+| Veronica | `Aha, sounds like a quest. I'll help.` → journal `in_progress` |
+| Oddenstein (L2) | `I'm looking for a guy called Ernest.` + `Change him back this instant!` → stage 2 |
+| fish food (L1) + poison | both picked up, combined → poisoned fish food |
+| fountain | `You pour the poisoned fish food into the fountain… the piranhas die` (gauge needs a second search pass) |
+| spade → compost heap | `You find a small key.` — but **only through `bot.useItemOnLoc`**; the raw `sendUseItemOnLoc` answers `success: true` and the server never runs the handler |
+| closet | `You unlock the door. You go through the door.` → **rubber tube** at 53/59 HP (the skeleton got one hit in) |
+| out of the closet | the door shuts behind you and `[oploc1,closet_door]` always says "locked" — **use the key on it again** (never consumed). That is the non-staff escape. |
+| secret bookcase + lever | `You've found a secret door!` / `The lever opens the secret door!` |
+| **basement ladder** | **blocked** — see #39 |
+
+Seven fixes the first (staff-assisted) run never needed, all now in the program: the porcelain
+use-item path for the compost heap, the closet key re-use, the closet unstick when a later stage
+starts inside it, the L1↔L0 staircase approach tiles (a staircase is a loc, so routing to its own
+tile lands two tiles short), the manor's L1 corridor waypoint, the outside loop for the east→west
+wing (locked interior doors), and the `Key` display name.
+
+**The basement lever sequence is solved, offline**, from the door table in `quest_haunted.rs2` — a
+BFS over the 64 lever states with each door's required bits and the collision map deciding what is
+reachable:
+
+```
+pull A (bit0) -> pull B (bit1) [4to7 opens] -> pull D (bit3) [4to5 + 5to6] -> pull B back up -> pull F (bit5) [8to9]
+final mask 41 = 0=T 1=F 2=F 3=T 4=F 5=T
+```
+
+That is now data in `quest_ernest.ts` (`LEVER_SEQUENCE`), because a single fixed pattern cannot work:
+`1to2` wants bit 4 set while `8to9` wants it clear. Not yet exercised live — #39 blocks the room.
