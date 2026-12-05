@@ -11,7 +11,7 @@
 
 import { describe, expect, test } from 'bun:test';
 
-import { approachCandidates, canStep, findRoute, reachableRegion, toWaypoints, walkable } from '../lib/route';
+import { approachCandidates, canStep, findRoute, operableApproach, operableTiles, reachableRegion, toWaypoints, walkable } from '../lib/route';
 import { avoidTiles, hostilesNear, hostileSpawns } from '../lib/hostiles';
 
 const LUMBRIDGE = { x: 3222, z: 3218, level: 0 };
@@ -226,5 +226,36 @@ describe('script-opened tiles (a wall in the data that a quest script removes)',
         const r = findRoute({ x: 3096, z: 3358, level: 0 }, { x: 3092, z: 3362, level: 0 }, { radius: 40, approachRadius: 2, openTiles: ROOM });
         expect(r.ok).toBe(true);
         expect(r.target).toEqual({ x: 3092, z: 3362, level: 0 });
+    });
+});
+
+// Where a loc can be operated from (issue #40). The failure mode this pins down is silent: an op
+// dispatched from a tile the loc does not accept is dropped by the server with no message and no
+// `opRejectedCount` bump, so "success: true, nothing happened" is all a program sees. The predicate
+// is `rsmod.reached` with the same arguments the engine's `Player.inOperableDistance` passes.
+describe('loc reach (the tiles an op is accepted from)', () => {
+    // Draynor Manor's L1->L2 spiral stairs: map-placed `spiralstairs#1738`, 2x2 at (3104,3362),
+    // shape 10, angle 3 (m48_52.jm2 line `1 32 34: 1738 10 3`).
+    const STAIRS = { x: 3104, z: 3362, level: 1, width: 2, length: 2, shape: 10, angle: 3 };
+
+    test('the operable side is measured, not assumed: east and south, never north', () => {
+        const tiles = operableTiles(STAIRS).map(t => `${t.x},${t.z}`);
+        expect(tiles).toContain('3106,3362'); // where w20 actually climbed from, 2026-12-05
+        expect(tiles).toContain('3106,3363');
+        // The north side is adjacent to the footprints and looks right; the server refuses it, and
+        // every one of w21's eight-neighbour retries came from here.
+        expect(tiles.some(t => t.endsWith(',3361'))).toBe(false);
+    });
+
+    test('an approach tile comes from that set and is actually routable', () => {
+        const from = { x: 3103, z: 3361, level: 1 };
+        const found = operableApproach(from, STAIRS, { radius: 60 });
+        expect(found).not.toBeNull();
+        // Which member of the set is preferred is a tie-break, not a claim: several sides satisfy
+        // the predicate. What must hold is that the answer is inside the set and the route exists —
+        // the caller retries the next candidate if the server refuses this one.
+        const set = operableTiles(STAIRS).map(t => `${t.x},${t.z}`);
+        expect(set).toContain(`${found!.tile.x},${found!.tile.z}`);
+        expect(found!.route.ok).toBe(true);
     });
 });

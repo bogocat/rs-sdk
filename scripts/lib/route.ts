@@ -519,3 +519,85 @@ function findRouteInner(from: Tile, to: Tile, options: RouteOptions = {}): Route
             : reason,
     };
 }
+
+// ------------------------------------------------------------------------------------ loc reach
+//
+// "Where do I have to stand to operate this loc?" is not answerable by "any adjacent tile", and
+// the failure when you get it wrong is silent: the op packet reaches the server, the server's
+// `Player.inOperableDistance` says no, and nothing is written back — no game message, no
+// `opRejectedCount` bump (issue #40, the Draynor Manor spiral stairs).
+//
+// So the tile set is computed here with the engine's own predicate: `inOperableDistance` ->
+// `reachedLoc` -> `rsmod.reached(level, px, pz, loc.x, loc.z, loc.width, loc.length, 1, angle,
+// shape, forceapproach)`. Same wasm module, same arguments, same answer — no probing required.
+//
+// Measured against the live server on 2026-12-05 (Draynor `spiralstairs#1738`, 2x2 at (3104,3362),
+// shape 10, angle 3): the computed set is (3106,3362), (3106,3363), (3104,3364), (3105,3364) — and
+// the bot climbed from (3106,3362) while every north-side tile failed. See route.test.ts.
+
+/** The fields of a placed loc that the reach predicate needs (`Placed` supplies all of them). */
+export type LocReach = {
+    x: number;
+    z: number;
+    level: number;
+    /** `LocType.width` in tiles. Defaults to 1. */
+    width?: number;
+    /** `LocType.length` in tiles. Defaults to 1. */
+    length?: number;
+    /** Map-placed shape (the `.jm2` LOC line; `Placed.extra` for locs). Defaults to 10 (rect). */
+    shape?: number;
+    /** Map-placed rotation 0-3. Defaults to 0. */
+    angle?: number;
+    /** `LocType.forceapproach`, raw (the engine passes it unrotated). Defaults to 0. */
+    forceapproach?: number;
+};
+
+/**
+ * Tiles from which `loc` can be operated, nearest-first, ignoring whether they are walkable —
+ * pair with `findRoute` to keep the ones the player can actually get to.
+ *
+ * `radius` is the Chebyshev distance outside the footprint to search (default 2, which covers
+ * every `forceapproach` case; a loc that accepts an op from further away is the exception).
+ */
+export function operableTiles(loc: LocReach, radius = 2): Tile[] {
+    ensureCollision();
+    const width = loc.width ?? 1;
+    const length = loc.length ?? 1;
+    const shape = loc.shape ?? 10;
+    const angle = loc.angle ?? 0;
+    const forceapproach = loc.forceapproach ?? 0;
+
+    const out: Tile[] = [];
+    for (let dx = -radius; dx < width + radius; dx++) {
+        for (let dz = -radius; dz < length + radius; dz++) {
+            // The loc's own tiles are blocked by definition; skip them.
+            if (dx >= 0 && dx < width && dz >= 0 && dz < length) continue;
+            const x = loc.x + dx;
+            const z = loc.z + dz;
+            if (rsmod.reached(loc.level, x, z, loc.x, loc.z, width, length, 1, angle, shape, forceapproach)) {
+                out.push({ x, z, level: loc.level });
+            }
+        }
+    }
+    // Nearest to the footprint first, then reading order, so callers get a stable preference.
+    const dist = (t: Tile) => Math.max(
+        Math.max(0, loc.x - t.x, t.x - (loc.x + width - 1)),
+        Math.max(0, loc.z - t.z, t.z - (loc.z + length - 1)),
+    );
+    return out.sort((a, b) => dist(a) - dist(b) || a.x - b.x || a.z - b.z);
+}
+
+/**
+ * The nearest tile from `from` that both operates `loc` and can be routed to, or null.
+ * This is the answer `ensureFloor`/`climb` should have been using all along.
+ */
+export function operableApproach(from: Tile, loc: LocReach, options: RouteOptions = {}): { tile: Tile; route: RouteResult } | null {
+    for (const candidate of operableTiles(loc, options.approachRadius ?? 2)) {
+        if (candidate.x === from.x && candidate.z === from.z) {
+            return { tile: candidate, route: findRoute(from, candidate, { ...options, approachRadius: 0 }) };
+        }
+        const route = findRoute(from, candidate, { ...options, approachRadius: 0 });
+        if (route.ok) return { tile: candidate, route };
+    }
+    return null;
+}

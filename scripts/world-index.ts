@@ -41,7 +41,7 @@ import { join, dirname } from 'path';
 const ROOT = join(import.meta.dir, '..');
 const CONTENT = join(ROOT, 'server', 'content');
 const CACHE = join(ROOT, 'runs', 'world-index.json');
-const INDEX_VERSION = 2; // v2: NPC huntmode/huntrange
+const INDEX_VERSION = 3; // v3: loc width/length/angle/forceapproach (the reach rule's inputs)
 
 export type PlacedType = 'loc' | 'npc' | 'obj';
 
@@ -56,6 +56,16 @@ export type Placed = {
     level: number;
     /** obj: stack count; loc: shape. */
     extra?: number;
+    /** locs only: `LocType.width` / `LocType.length` in tiles, from the config (default 1x1). */
+    width?: number;
+    length?: number;
+    /** locs only: map-placed rotation 0-3 (the `.jm2` LOC line's optional third field). */
+    angle?: number;
+    /**
+     * locs only: `forceapproach` bits from the config, rotated for `angle` the way the client and
+     * engine do it. 0 means the loc is approachable from any side its footprint allows.
+     */
+    forceapproach?: number;
     /**
      * NPCs only: how the NPC decides to hunt players (`huntmode`) and how far it looks
      * (`huntrange`, in tiles). `huntmode=null` means the config sets none and the NPC never
@@ -67,7 +77,15 @@ export type Placed = {
     huntrange?: number;
 };
 
-type Def = { name: string | null; ops: string[]; huntmode?: string | null; huntrange?: number };
+type Def = {
+    name: string | null;
+    ops: string[];
+    huntmode?: string | null;
+    huntrange?: number;
+    width?: number;
+    length?: number;
+    forceapproach?: number;
+};
 type IndexFile = { version: number; builtAt: string; sourceMtime: number; rows: Placed[] };
 
 function walk(dir: string, ext: string, out: string[] = []): string[] {
@@ -79,8 +97,20 @@ function walk(dir: string, ext: string, out: string[] = []): string[] {
     return out;
 }
 
-function readPack(type: PlacedType): Map<number, string> {
-    const m = new Map<number, string>();
+/**
+ * `forceapproach=<direction>` is stored as a 4-bit "allowed sides" mask: each direction bit is
+ * *set* when that side is allowed and cleared when the loc may only be approached from it
+ * (`tools/pack/config/LocConfig.ts`, code 69). The engine feeds the raw mask to
+ * `rsmod.reached`, so the index keeps it raw too.
+ */
+function parseForceapproach(value: string): number {
+    const bits: Record<string, number> = { north: 0b0001, east: 0b0010, south: 0b0100, west: 0b1000 };
+    const mask = bits[value.trim().toLowerCase()];
+    if (mask === undefined) return 0;
+    return 0b1111 & ~mask;
+}
+
+function readPack(type: PlacedType): Map<number, string> {    const m = new Map<number, string>();
     for (const line of readFileSync(join(CONTENT, 'pack', `${type}.pack`), 'utf8').split('\n')) {
         const eq = line.indexOf('=');
         if (eq > 0) m.set(Number(line.slice(0, eq)), line.slice(eq + 1).trim());
@@ -110,6 +140,9 @@ function readDefs(type: PlacedType): Map<string, Def> {
             if (line.startsWith('name=')) cur.name = line.slice(5);
             if (line.startsWith('huntmode=')) cur.huntmode = line.slice(9);
             if (line.startsWith('huntrange=')) cur.huntrange = Number(line.slice(10));
+            if (line.startsWith('width=')) cur.width = Number(line.slice(6));
+            if (line.startsWith('length=')) cur.length = Number(line.slice(7));
+            if (line.startsWith('forceapproach=')) cur.forceapproach = parseForceapproach(line.slice(14));
             const op = /^(?:op|iop)(\d)=(.+)$/.exec(line);
             if (op && type !== 'obj') cur.ops[Number(op[1]) - 1] = op[2]!;
             // ground-item ops are what matter for map objs (Take is implicit)
@@ -143,7 +176,7 @@ export function buildWorldIndex(): IndexFile {
                 continue;
             }
             if (section !== 'loc' && section !== 'npc' && section !== 'obj') continue;
-            const m = /^(\d+) (\d+) (\d+): (\d+)(?: (\d+))?/.exec(line);
+            const m = /^(\d+) (\d+) (\d+): (\d+)(?: (\d+))?(?: (\d+))?/.exec(line);
             if (!m) continue;
             const type = section as PlacedType;
             const id = Number(m[4]);
@@ -163,6 +196,14 @@ export function buildWorldIndex(): IndexFile {
                 x: bx + Number(m[2]),
                 z: bz + Number(m[3]),
                 ...(m[5] !== undefined ? { extra: Number(m[5]) } : {}),
+                ...(type === 'loc'
+                    ? {
+                          width: def?.width ?? 1,
+                          length: def?.length ?? 1,
+                          angle: m[6] !== undefined ? Number(m[6]) : 0,
+                          forceapproach: def?.forceapproach ?? 0
+                      }
+                    : {}),
                 ...(type === 'npc'
                     ? { huntmode: def?.huntmode ?? null, huntrange: def?.huntrange ?? 1 }
                     : {}),

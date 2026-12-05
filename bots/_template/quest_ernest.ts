@@ -33,9 +33,11 @@ declare const process: { env: Record<string, string | undefined> };
 
 import { runScript } from '../../sdk/runner';
 import { findPlaced } from '../../scripts/world-index';
-import { findRoute } from '../../scripts/lib/route';
+import { findRoute, operableTiles } from '../../scripts/lib/route';
 import {
+    clickDialogText,
     climb,
+    continueDialog,
     hasItem,
     here,
     placed,
@@ -224,6 +226,17 @@ await runScript(async ({ bot, sdk }) => {
         return ok;
     };
 
+    /**
+     * Stair climbing, with the positioning question answered by data instead of by guessing.
+     *
+     * The failure this replaced (issue #40): dispatch `Climb-up`, get `success: true`, stay on the
+     * same floor, and no message anywhere. The server had refused the op because the player was not
+     * on a tile the loc is operable from — and "adjacent" is not that set. `operableTiles` computes
+     * it with the engine's own predicate (`Player.inOperableDistance` -> `rsmod.reached` with the
+     * loc's shape/angle/forceapproach), so the program walks to a tile the op is *accepted* from.
+     * For the manor's spiral stairs that is the east or south side; every north tile fails, which is
+     * why the old eight-neighbour retry never worked.
+     */
     const ensureFloor = async (target: number): Promise<void> => {
         const UP = /^(climb|walk)-up$/i;
         const DOWN = /^(climb|walk)-down$/i;
@@ -231,88 +244,62 @@ await runScript(async ({ bot, sdk }) => {
             const wantUp = pos(sdk).level < target;
             const startLevel = pos(sdk).level;
             const opRe = wantUp ? UP : DOWN;
-            const hasOp = (loc: any) => (loc.optionsWithIndex ?? []).some((o: any) => opRe.test(o.text));
 
-            // 1. a stair the client can already see and reach
-            let stairs: any = sdk.findNearbyLoc(/staircase|stairs/i, { reachable: true });
-            if (stairs && !hasOp(stairs)) stairs = null;
+            // Indexed stairs on this floor, nearest first. The index carries the footprint, shape and
+            // angle the reach rule needs; a live loc only contributes its id when the client happens
+            // to publish one (our dispatch uses the tile, so the id must match the placed loc).
+            const at = pos(sdk);
+            const candidates = findPlaced({ type: 'loc', name: /staircase|stairs/i, level: startLevel, near: { x: at.x, z: at.z }, radius: 40, limit: 6 })
+                .filter(r => r.ops.some(op => opRe.test(op)));
 
-            // 2. otherwise walk to indexed candidates on this floor, in distance order, and take the
-            //    first that is actually reachable — the manor's `Walk-down` stair sits in a pocket
-            //    its own landing does not connect back to, so "nearest" is not "reachable".
-            if (!stairs) {
-                const at = pos(sdk);
-                const candidates = findPlaced({ type: 'loc', name: /staircase|stairs/i, level: at.level, near: { x: at.x, z: at.z }, radius: 40, limit: 6 })
-                    .filter(r => r.ops.some(op => opRe.test(op)));
-                for (const row of candidates) {
-                    // Walk to a *neighbour* of the stair tile, not the tile itself: a staircase is a
-                    // loc, so its own tile is blocked and the router's approach resolution can stop
-                    // two tiles short (which the client then refuses as "I can't reach that!").
-                    let walked = await walkRoute(bot, sdk, { x: row.x, z: row.z }, { radius: 150 }).catch(() => null);
-                    if (!walked?.ok) {
-                        for (const [dx, dz] of [[0, 1], [0, -1], [1, 0], [-1, 0], [1, 1], [1, -1], [-1, 1], [-1, -1]] as const) {
-                            const spot = { x: row.x + dx, z: row.z + dz };
-                            const r = findRoute({ ...pos(sdk) }, { ...spot, level: pos(sdk).level }, { radius: 150, approachRadius: 1 });
-                            if (!r.ok) continue;
-                            walked = await walkRoute(bot, sdk, spot, { radius: 150 }).catch(() => null);
-                            if (walked?.ok) break;
-                        }
-                    }
-                    if (!walked?.ok) continue;
-                    const live = sdk.findNearbyLoc(/staircase|stairs/i, { reachable: true });
-                    if (live && hasOp(live)) {
-                        stairs = live;
-                        break;
-                    }
-                    // The client does not always publish a loc even when we are standing next to it.
-                    // Fall back to the index row: we know the tile and the op index from its ops list.
-                    const opIdx = row.ops.findIndex(op => opRe.test(op));
-                    if (opIdx >= 0) {
-                        const res = await sdk.sendInteractLoc(row.x, row.z, row.id, opIdx + 1).catch(() => null);
-                        await sdk.waitForTicks(8).catch(() => null);
-                        say(`stairs (index) ${row.name} (${row.x},${row.z}) op${opIdx + 1}: ` + JSON.stringify({ ok: (res as any)?.success, level: pos(sdk).level }));
-                        if (pos(sdk).level !== startLevel) return;
-                    }
-                }
-            }
+            let climbed = false;
+            for (const row of candidates) {
+                const opIdx = row.ops.findIndex(op => opRe.test(op));
+                const live: any = sdk.findNearbyLoc(/staircase|stairs/i, { reachable: true });
+                const locId = live?.id === row.id ? live.id : row.id;
 
-            // Draynor Manor's L1 is two rooms joined by a corridor at (3108,3357); the Walk-up
-            // landing does not path straight to the spiral stairs, but the corridor tile does.
-            if (wantUp && pos(sdk).level === 1) {
-                await walkRoute(bot, sdk, { x: 3108, z: 3357 }, { radius: 120 }).catch(() => null);
-            }
-
-            if (!stairs) {
-                // 3. no reachable stair: the debug teleport is the documented unstick (staff only).
-                const spot = target === 0 ? { x: 3108, z: 3366 } : { x: 3108, z: 3356 };
-                if (await teleportTo(spot.x, spot.z, target)) return;
-                throw new Error(`no reachable staircase to L${target} from L${pos(sdk).level}`);
-            }
-
-            const opt = (stairs.optionsWithIndex ?? []).find((o: any) => opRe.test(o.text))!;
-            await sdk.sendInteractLoc(stairs.x, stairs.z, (stairs as any).id, opt.opIndex).catch(() => null);
-            await sdk.waitForTicks(6).catch(() => null);
-            say(`stairs ${opt.text} (${stairs.x},${stairs.z}) -> L${pos(sdk).level}`);
-
-            // A dispatch that leaves the floor unchanged means the client refused it — we are not on a
-            // tile the stair is operable from. Try every adjacent tile before giving up: the manor's
-            // spiral stairs took first time for `w20` and never for `w21`, and the difference is
-            // purely which side of the loc the bot happened to stop on.
-            if (pos(sdk).level === startLevel) {
-                for (const [dx, dz] of [[0, 1], [1, 0], [0, -1], [-1, 0], [1, 1], [1, -1], [-1, 1], [-1, -1]] as const) {
-                    const spot = { x: stairs.x + dx, z: stairs.z + dz };
-                    const r = findRoute({ ...pos(sdk) }, { ...spot, level: pos(sdk).level }, { radius: 150, approachRadius: 1 });
-                    if (!r.ok) continue;
+                // Every tile the op is accepted from, nearest first, walked to and tried in turn: the
+                // predicate is the server's, but which side a *particular* loc accepts from is still
+                // worth proving end to end, and the next candidate costs two ticks.
+                for (const spot of operableTiles(row, 2)) {
+                    if (pos(sdk).level !== startLevel) break;
+                    const route = findRoute({ ...pos(sdk) }, { ...spot, level: startLevel }, { radius: 150, approachRadius: 0 });
+                    if (!route.ok) continue;
                     const walked = await walkRoute(bot, sdk, spot, { radius: 150 }).catch(() => null);
                     if (!walked?.ok) continue;
-                    const again = sdk.findNearbyLoc(/staircase|stairs/i, { reachable: true });
-                    const op2 = again ? (again.optionsWithIndex ?? []).find((o: any) => opRe.test(o.text)) : undefined;
-                    const res = await sdk.sendInteractLoc(spot.x, spot.z, (stairs as any).id, op2?.opIndex ?? opt.opIndex).catch(() => null);
-                    await sdk.waitForTicks(6).catch(() => null);
-                    say(`stairs retry from (${spot.x},${spot.z}): ` + JSON.stringify({ ok: (res as any)?.success, level: pos(sdk).level }));
-                    if (pos(sdk).level !== startLevel) break;
+                    const res = await sdk.sendInteractLoc(row.x, row.z, locId, opIdx + 1).catch(() => null);
+                    let levelled = false;
+                    for (let t = 0; t < 12 && !levelled; t++) {
+                        await sdk.waitForTicks(1).catch(() => null);
+                        levelled = pos(sdk).level !== startLevel;
+                    }
+                    say(`stairs ${row.name}@(${row.x},${row.z}) from (${spot.x},${spot.z}): ` + JSON.stringify({
+                        ok: (res as any)?.success, routed: (res as any)?.routed, level: pos(sdk).level
+                    }));
+                    if (levelled) {
+                        climbed = true;
+                        break;
+                    }
                 }
+                if (climbed) break;
             }
+            if (climbed) continue;
+
+            // No indexed stair worked. A live one the client can see and reach is still worth a try
+            // (script-placed stairs are absent from the map index).
+            const live: any = sdk.findNearbyLoc(/staircase|stairs/i, { reachable: true });
+            const opt = live ? (live.optionsWithIndex ?? []).find((o: any) => opRe.test(o.text)) : undefined;
+            if (live && opt) {
+                await sdk.sendInteractLoc(live.x, live.z, live.id, opt.opIndex).catch(() => null);
+                for (let t = 0; t < 12 && pos(sdk).level === startLevel; t++) await sdk.waitForTicks(1).catch(() => null);
+                say(`stairs live ${opt.text} (${live.x},${live.z}) -> L${pos(sdk).level}`);
+                continue;
+            }
+
+            // Last resort: the debug teleport (staff only, opt-in).
+            const spot = target === 0 ? { x: 3108, z: 3366 } : { x: 3108, z: 3356 };
+            if (await teleportTo(spot.x, spot.z, target)) return;
+            throw new Error(`no usable staircase to L${target} from L${startLevel}`);
         }
         if (pos(sdk).level !== target) {
             const spot = target === 0 ? { x: 3108, z: 3366 } : { x: 3108, z: 3356 };
@@ -781,7 +768,25 @@ await runScript(async ({ bot, sdk }) => {
             await goOddenstein();
             const talk = await talkPath(bot, sdk, /professor oddenstein/i, [/have you found anything/i]);
             say('hand-in talk: ' + JSON.stringify(talk));
-            for (let t = 0; t < 8; t++) await sdk.waitForTicks(1).catch(() => null);
+            // The hand-in is not over when the first page is answered: `oddenstein_items` then runs a
+            // chain of `mes()` pages with `p_delay`s ("You give a rubber tube..." through "Ernest hands
+            // you 300 coins."), and each page needs a click. Waiting a fixed number of ticks instead
+            // reports `in_progress` for a quest the server has already completed — the reward landed
+            // on w20 (2026-12-05) while the program printed in_progress and coins=0.
+            for (let page = 0; page < 25 && journal(sdk) !== 'complete'; page++) {
+                const dlg = sdk.getState()?.dialog;
+                if (!dlg?.isOpen) {
+                    await sdk.waitForTicks(2).catch(() => null);
+                    continue;
+                }
+                const pick = (dlg.options ?? []).find((o: any) => /click here to continue/i.test(o.text)) ?? (dlg.options ?? [])[0];
+                if (pick && (dlg.options ?? []).length > 0 && !/click here to continue/i.test(pick.text)) {
+                    await clickDialogText(sdk, pick.text).catch(() => false);
+                } else {
+                    await continueDialog(sdk).catch(() => false);
+                }
+                await sdk.waitForTicks(1).catch(() => null);
+            }
             say('journal after hand-in: ' + journal(sdk) + ' msgs=' + JSON.stringify(recentMessages(sdk, 5)));
         }
     }
