@@ -1738,3 +1738,42 @@ Lesson, same shape both times: **a `success: true` is a statement about bytes, a
 did nothing happen" is usually a predicate we can call ourselves** — `rsmod.reached` for "where can
 this loc be operated from", the journal for "did the quest finish", the inventory for "did the reward
 land".
+
+## 2026-12-05 (later) — #38 was not a dead server script; it was a dialog nobody re-advanced
+
+The claim on file was strong and specific: *"`father_urhney.rs2` runs a `mesbox` before
+`inv_add(inv, amulet_of_ghostspeak)`, so the branch dies — the server has already abandoned the
+script."* It does not reproduce. Measured twice, on two accounts in exactly the state the issue
+names (spoken to Urhney, amulet lost):
+
+| run | how | pages | amulet |
+| --- | --- | --- | --- |
+| `w06` (staff, teleported in) | per-page probe, 2-tick clicks | `:4 :6 :8 :10 :12 :14`, never closing in between | **lands at `:10`**, dialog continues to its end |
+| `w20` (non-staff, walked in from Draynor L2) | the program's own `talkPath` | `{ok: true, taken: ["I've lost the amulet."]}` | **in the inventory** |
+
+`w20` then finished the quest outright — skull, coffin, **Prayer +28,125 xp**, quest points 4 → 5,
+journal `complete` — which is the outcome #38 said was unreachable.
+
+**Why the diagnosis was wrong.** `~mesbox` is not a separate modal in this build: content defines it
+as `if_openchat(message1..5)` + `p_pausebutton` (`interface_chat/scripts/chat.rs2`), i.e. an ordinary
+chat page. The probe shows `dialog.isOpen` never going false between pages and the page identity
+advancing every step, so the server is *not* abandoning anything — it pauses, gets resumed, and runs
+`inv_add` on the page after the sigh.
+
+The shape the issue recorded (identical "Click here to continue" pages, then nothing, no amulet, no
+message) is what a **locally refused** resume looks like: `clickDialogOption` returns false without
+writing when `resumedPauseButton` is latched, so the same page is re-clicked forever and the program
+eventually walks away from a script that is still paused. That latch had no expiry — now it does
+(one second, with a unit test), because a latch that outlives its page can only mean the resume was
+lost.
+
+**What this cost, and the lesson.** The check that separated "server abandoned the script" from
+"client stopped advancing it" was one line of instrumentation away (`inv_add` landing, or the page
+id changing) — and it was never run, because the diagnosis looked settled and was committed with the
+words "the instrumented trace is unambiguous". An instrument that shows *the same page text twice*
+cannot distinguish "advancing through similar pages" from "stuck on one page"; the page id can.
+
+Also extracted while getting there: `changeFloor(bot, sdk, target)` in `quest-lib` (one floor-change
+primitive, using `operableTiles` from #40 instead of neighbour guessing), and `quest_ghost` now
+descends before it navigates — a bot that had just finished a manor quest died with "bot is on L2;
+climb first" before it asked anyone anything, which is why both repro attempts started on Draynor L2.
