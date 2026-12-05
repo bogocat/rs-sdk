@@ -3,6 +3,7 @@ declare const process: { env: Record<string, string | undefined> };
 import { runScript } from '../../sdk/runner';
 import {
     blockQuest,
+    changeFloor,
     clearUi,
     questPoints,
     questState,
@@ -71,6 +72,14 @@ await runScript(async ({ bot, sdk }) => {
         return progress;
     }
     console.log(`[ghost] start at stage ${progress.stage}, amulet=${countItem(sdk, /ghostspeak/i)}, skull=${countItem(sdk, /skull/i)}`);
+
+    // Every target in this quest is on the surface, and `goTo` refuses to cross floors: a bot that
+    // finished a manor or dungeon quest parks upstairs and this program used to die with "bot is on
+    // L2; climb first" before it asked anyone anything. Descend first, with the reach-rule logic.
+    if (here(sdk).level > 0) {
+        const at = await changeFloor(bot, sdk, 0);
+        console.log(`[ghost] descended to L${at.level} (${at.x},${at.z})`);
+    }
 
     // --- stage 0: accept from Father Aereck -----------------------------------------
     // Exact branch from areas/area_lumbridge/scripts/father_aereck.rs2: option 3 of a

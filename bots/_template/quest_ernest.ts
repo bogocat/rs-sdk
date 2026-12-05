@@ -35,6 +35,7 @@ import { runScript } from '../../sdk/runner';
 import { findPlaced } from '../../scripts/world-index';
 import { findRoute, operableTiles } from '../../scripts/lib/route';
 import {
+    changeFloor,
     clickDialogText,
     climb,
     continueDialog,
@@ -227,85 +228,15 @@ await runScript(async ({ bot, sdk }) => {
     };
 
     /**
-     * Stair climbing, with the positioning question answered by data instead of by guessing.
-     *
-     * The failure this replaced (issue #40): dispatch `Climb-up`, get `success: true`, stay on the
-     * same floor, and no message anywhere. The server had refused the op because the player was not
-     * on a tile the loc is operable from — and "adjacent" is not that set. `operableTiles` computes
-     * it with the engine's own predicate (`Player.inOperableDistance` -> `rsmod.reached` with the
-     * loc's shape/angle/forceapproach), so the program walks to a tile the op is *accepted* from.
-     * For the manor's spiral stairs that is the east or south side; every north tile fails, which is
-     * why the old eight-neighbour retry never worked.
+     * Floor changes go through `changeFloor` in quest-lib: it stands on a tile the loc's op is
+     * actually accepted from (`operableTiles`, the engine's own reach rule) instead of guessing at
+     * neighbours, and proves the plane changed. The fallback spots are the manor's own landings,
+     * used only with `ALLOW_TELEPORT=1` for a staff account.
      */
     const ensureFloor = async (target: number): Promise<void> => {
-        const UP = /^(climb|walk)-up$/i;
-        const DOWN = /^(climb|walk)-down$/i;
-        for (let step = 0; step < 6 && pos(sdk).level !== target; step++) {
-            const wantUp = pos(sdk).level < target;
-            const startLevel = pos(sdk).level;
-            const opRe = wantUp ? UP : DOWN;
-
-            // Indexed stairs on this floor, nearest first. The index carries the footprint, shape and
-            // angle the reach rule needs; a live loc only contributes its id when the client happens
-            // to publish one (our dispatch uses the tile, so the id must match the placed loc).
-            const at = pos(sdk);
-            const candidates = findPlaced({ type: 'loc', name: /staircase|stairs/i, level: startLevel, near: { x: at.x, z: at.z }, radius: 40, limit: 6 })
-                .filter(r => r.ops.some(op => opRe.test(op)));
-
-            let climbed = false;
-            for (const row of candidates) {
-                const opIdx = row.ops.findIndex(op => opRe.test(op));
-                const live: any = sdk.findNearbyLoc(/staircase|stairs/i, { reachable: true });
-                const locId = live?.id === row.id ? live.id : row.id;
-
-                // Every tile the op is accepted from, nearest first, walked to and tried in turn: the
-                // predicate is the server's, but which side a *particular* loc accepts from is still
-                // worth proving end to end, and the next candidate costs two ticks.
-                for (const spot of operableTiles(row, 2)) {
-                    if (pos(sdk).level !== startLevel) break;
-                    const route = findRoute({ ...pos(sdk) }, { ...spot, level: startLevel }, { radius: 150, approachRadius: 0 });
-                    if (!route.ok) continue;
-                    const walked = await walkRoute(bot, sdk, spot, { radius: 150 }).catch(() => null);
-                    if (!walked?.ok) continue;
-                    const res = await sdk.sendInteractLoc(row.x, row.z, locId, opIdx + 1).catch(() => null);
-                    let levelled = false;
-                    for (let t = 0; t < 12 && !levelled; t++) {
-                        await sdk.waitForTicks(1).catch(() => null);
-                        levelled = pos(sdk).level !== startLevel;
-                    }
-                    say(`stairs ${row.name}@(${row.x},${row.z}) from (${spot.x},${spot.z}): ` + JSON.stringify({
-                        ok: (res as any)?.success, routed: (res as any)?.routed, level: pos(sdk).level
-                    }));
-                    if (levelled) {
-                        climbed = true;
-                        break;
-                    }
-                }
-                if (climbed) break;
-            }
-            if (climbed) continue;
-
-            // No indexed stair worked. A live one the client can see and reach is still worth a try
-            // (script-placed stairs are absent from the map index).
-            const live: any = sdk.findNearbyLoc(/staircase|stairs/i, { reachable: true });
-            const opt = live ? (live.optionsWithIndex ?? []).find((o: any) => opRe.test(o.text)) : undefined;
-            if (live && opt) {
-                await sdk.sendInteractLoc(live.x, live.z, live.id, opt.opIndex).catch(() => null);
-                for (let t = 0; t < 12 && pos(sdk).level === startLevel; t++) await sdk.waitForTicks(1).catch(() => null);
-                say(`stairs live ${opt.text} (${live.x},${live.z}) -> L${pos(sdk).level}`);
-                continue;
-            }
-
-            // Last resort: the debug teleport (staff only, opt-in).
-            const spot = target === 0 ? { x: 3108, z: 3366 } : { x: 3108, z: 3356 };
-            if (await teleportTo(spot.x, spot.z, target)) return;
-            throw new Error(`no usable staircase to L${target} from L${startLevel}`);
-        }
-        if (pos(sdk).level !== target) {
-            const spot = target === 0 ? { x: 3108, z: 3366 } : { x: 3108, z: 3356 };
-            if (await teleportTo(spot.x, spot.z, target)) return;
-            throw new Error(`could not reach L${target} (at L${pos(sdk).level})`);
-        }
+        const fallback = target === 0 ? { x: 3108, z: 3366, level: 0 } : { x: 3108, z: 3356, level: 2 };
+        const at = await changeFloor(bot, sdk, target, { fallback });
+        say(`at L${at.level} (${at.x},${at.z})`);
     };
 
     /** Pick up a ground item without walking into an aggressive NPC: it spawns on the item's tile. */

@@ -4,7 +4,7 @@ import type { BotActions } from '../../sdk/actions';
 import type { BotSDK } from '../../sdk/index';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs';
 import { dirname, join } from 'path';
-import { findRoute, type Tile } from '../../scripts/lib/route';
+import { findRoute, operableTiles, type Tile } from '../../scripts/lib/route';
 import { eatUp } from './survival';
 import { avoidTiles } from '../../scripts/lib/hostiles';
 
@@ -731,6 +731,89 @@ export async function climb(bot: BotActions, sdk: BotSDK, row: Placed, option: R
         await sdk.waitForTicks(2).catch(() => {});
     }
     throw new Error(`climb ${row.name}@(${row.x},${row.z}) ${option} did not change floor in ${attempts} attempts; still L${before.level}`);
+}
+
+/**
+ * Change floor by finding a staircase that has the op, standing where the op is *accepted*, and
+ * proving the plane changed.
+ *
+ * Two things make this more than a loop around `climb`:
+ *
+ * 1. **"Adjacent" is not "operable".** A loc accepts an op only from the tiles the engine's
+ *    `Player.inOperableDistance` allows, which `operableTiles()` computes with the same
+ *    `rsmod.reached` call (issue #40: the Draynor spiral stairs are 2x2 and refuse the whole
+ *    north side, so an eight-neighbour retry anchored on their south-west tile can never work).
+ * 2. **A dispatch that changes nothing is silent.** The op is dropped, no message is written and
+ *    `opRejectedCount` does not move, so the only usable signal is the floor itself.
+ *
+ * `fallback` is an optional staff teleport target (`{x, z, level}`), used only when
+ * `ALLOW_TELEPORT=1` — the documented unstick for a staircase the client will not take.
+ */
+export async function changeFloor(
+    bot: BotActions,
+    sdk: BotSDK,
+    target: number,
+    opts: { name?: RegExp; radius?: number; fallback?: Tile; allowTeleport?: boolean } = {},
+): Promise<Here> {
+    const name = opts.name ?? /staircase|stairs|ladder/i;
+    const radius = opts.radius ?? 40;
+    const UP = /^(climb|walk)-up$/i;
+    const DOWN = /^(climb|walk)-down$/i;
+
+    for (let step = 0; step < 6 && here(sdk).level !== target; step++) {
+        const start = here(sdk);
+        if (start.level === target) return start;
+        const wantUp = start.level < target;
+        const opRe = wantUp ? UP : DOWN;
+
+        const candidates = findPlaced({
+            type: 'loc', name, level: start.level, near: { x: start.x, z: start.z }, radius, limit: 6,
+        }).filter(r => r.ops.some(op => opRe.test(op)));
+
+        for (const row of candidates) {
+            const opIdx = row.ops.findIndex(op => opRe.test(op));
+            for (const spot of operableTiles(row, 2)) {
+                if (here(sdk).level !== start.level) break;
+                const route = findRoute(here(sdk), { ...spot, level: start.level }, { radius: 150, approachRadius: 0 });
+                if (!route.ok) continue;
+                const walked = await walkRoute(bot, sdk, spot, { radius: 150 }).catch(() => null);
+                if (!walked?.ok) continue;
+                const res = await sdk.sendInteractLoc(row.x, row.z, row.id, opIdx + 1).catch(() => null);
+                for (let t = 0; t < 12 && here(sdk).level === start.level; t++) await sdk.waitForTicks(1).catch(() => null);
+                console.log(`[changeFloor] ${row.name}@(${row.x},${row.z}) ${row.ops[opIdx]} from (${spot.x},${spot.z}): ` +
+                    JSON.stringify({ ok: (res as any)?.success, routed: (res as any)?.routed, level: here(sdk).level }));
+                if (here(sdk).level !== start.level) break;
+            }
+            if (here(sdk).level !== start.level) break;
+        }
+
+        // A live loc the client publishes (script-placed stairs are absent from the map index).
+        if (here(sdk).level === start.level) {
+            const live: any = sdk.findNearbyLoc(name, { reachable: true });
+            const opt = live ? (live.optionsWithIndex ?? []).find((o: any) => opRe.test(o.text)) : undefined;
+            if (live && opt) {
+                await sdk.sendInteractLoc(live.x, live.z, live.id, opt.opIndex).catch(() => null);
+                for (let t = 0; t < 12 && here(sdk).level === start.level; t++) await sdk.waitForTicks(1).catch(() => null);
+                console.log(`[changeFloor] live ${live.name} ${opt.text} (${live.x},${live.z}) -> L${here(sdk).level}`);
+            }
+        }
+
+        if (here(sdk).level === start.level && opts.fallback && (opts.allowTeleport ?? process.env.ALLOW_TELEPORT === '1')) {
+            const f = opts.fallback;
+            const coord = `${f.level},${Math.floor(f.x / 64)},${Math.floor(f.z / 64)},${f.x % 64},${f.z % 64}`;
+            await sdk.say('::tele ' + coord).catch(() => null);
+            await sdk.waitForTicks(4).catch(() => null);
+            console.log(`[changeFloor] tele ${coord} -> L${here(sdk).level}`);
+        }
+
+        if (here(sdk).level === start.level) {
+            throw new Error(`no usable staircase to L${target} from L${start.level}`);
+        }
+    }
+
+    const now = here(sdk);
+    if (now.level !== target) throw new Error(`could not reach L${target} (at L${now.level})`);
+    return now;
 }
 
 /**
