@@ -1777,3 +1777,41 @@ Also extracted while getting there: `changeFloor(bot, sdk, target)` in `quest-li
 primitive, using `operableTiles` from #40 instead of neighbour guessing), and `quest_ghost` now
 descends before it navigates — a bot that had just finished a manor quest died with "bot is on L2;
 climb first" before it asked anyone anything, which is why both repro attempts started on Draynor L2.
+
+## 2026-12-05 (night) — #36: the Waterfall ledge was never unwalkable, it was never walkable *to* anything
+
+The issue asked for an escape hatch and guessed the tile was a pocket. It is exactly that, and the
+collision map says so in one screenshot-sized dump:
+
+```
+z3462  ....#####.......
+z3463  ....##O##.......      O = (2511,3463), the rope landing
+z3464  ....#####..####.
+z3465  ....############
+```
+
+No orthogonal *or* diagonal step exists from it, so the dead tree's `Climb` — the exit everyone was
+reaching for — cannot even be dispatched from that tile (its four operable tiles are all inside the
+blocked region). The old `STAGE=leave` branch tried it anyway and logged "unrouted", which reads like
+a client bug and is really a geometry fact.
+
+The escape was in `quest_waterfall.rs2` all along: the **ledge door** is one of the tiles the pocket
+*is* operable for, and it floods you to the riverside `(2527,3413)` for 8 hp — provided you are not
+carrying Glarial's amulet, because with it the same door sends you back inside. Dropping the amulet is
+recoverable (the tomb opens with Glarial's **pebble**; the chest re-grants the amulet), so that is the
+escape: unequip, drop, open the door. `STAGE=exitwf` now runs it too, because "park on the ledge to
+regenerate" was parking bots in the trap.
+
+Two measurement sins fixed in the same branch, both of the same kind — a predicate that could not
+have been false where it mattered:
+
+1. the ledge band was `z < 3460 && z > 3450`; the pocket is at z **3463**, so the branch had never
+   run in any of the sessions that reported a stranded bot;
+2. `surfaced=` was `z <= 6400`, which is *true* standing on the ledge (above ground, still trapped).
+   It now means "not on the ledge, and standing somewhere with a steppable neighbour" — the same
+   lesson as `effectProven = xp > 0`: name the fact you are asserting, not a proxy that happens to
+   correlate.
+
+Verified with `w06` teleported onto the tile (staff reaches the state; the escape itself is ordinary
+play): door-without-amulet → riverside, and with the amulet → dropped → riverside, `surfaced=true`
+both times; `STAGE=exitwf` from inside → ledge → escape, `escaped=true`.

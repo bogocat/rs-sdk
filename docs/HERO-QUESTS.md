@@ -692,3 +692,42 @@ pages until the journal reads `complete`.
 4 QP, `w22` 300 coins / 6 QP); `laser_link` and `w06` earlier, staff-assisted. `w20` also needed the
 `STAGE=handin` rerun to be *verifiable* rather than merely finished — the coins and the journal are
 the oracle, not the dialog text.
+
+### 2026-12-05 — the Waterfall ledge is a one-tile pocket; leave by the door, not the tree
+
+`p_teleport(0_39_54_15_7)` — the rope on the dead tree *and* the interior door
+`baxtorian_door_waterfall_quest` — lands on **(2511,3463)**, and that tile has **no steppable
+neighbour**, orthogonal or diagonal, in the engine's own collision data:
+
+```
+z3462  ....#####.......
+z3463  ....##O##.......     O = the pocket at 2511,3463
+z3464  ....#####..####.
+z3465  ....############
+```
+
+The ledge proper (the doors at z 3464, the dead tree, `w19`'s old perch at 2513,3466) is a separate
+region. So the ordinary exit — the dead tree's `Climb` — cannot be dispatched at all from the pocket:
+its operable tiles are (2512,3464), (2512,3466), (2513,3465), (2511,3465), none walkable from there.
+That is why the old `STAGE=leave` tried it and got "unrouted", and why two accounts sat here.
+
+**The way out is the ledge door** (`waterfall_ledge_door#2010`, at 2511,3464 — the one loc the pocket
+*is* operable for), and `quest_waterfall.rs2` decides what it does:
+
+| carried/worn Glarial's amulet | door does | result |
+| --- | --- | --- |
+| yes | `p_teleport(0_40_154_15_5)` | back inside the waterfall (2575,9861) |
+| no | "the corridor floods" | `p_teleport(fail_coord)` = **(2527,3413), the riverside**, 8 damage |
+
+So the escape is *drop the amulet, open the door*. Dropping is safe: the tombstone opens with
+**Glarial's pebble**, not the amulet, and the chest inside the tomb hands the amulet back
+(`glarials_chest_open` → search). The two other ledge doors (`_left#2011`, `_right#2012`) have no
+`oploc` handler and are inert; the barrel (`#2022`, "Get in" → fail coord) sits on **L1**, so it is
+not operable from the L0 pocket.
+
+`ledgeEscape()` in `bots/_template/waterfall.ts` does this on `STAGE=leave`, and `STAGE=exitwf` now
+runs it too instead of ending a session parked on the trap (`EXITWF_PARK=1` restores parking). The
+8-damage flood is why it eats first on a low-HP account.
+
+Measured 2026-12-05 on `w06`: pocket → door → (2527,3413) `surfaced=true`, both without the amulet and
+with it (dropped); `STAGE=exitwf` from inside the waterfall → ledge → escape, `escaped=true`.
