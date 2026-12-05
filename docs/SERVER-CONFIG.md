@@ -86,6 +86,22 @@ STAFF_USERNAMES=bogocat,w06 STAFF_LEVEL=3 bash scripts/local-world.sh start
 and `::getvar pillar_waterfall_quest` answers `524286` = the low 18 bits set, i.e. all six pillars ×
 three runes — the condition we had previously *inferred* from message text.
 
+**Three ways it is silent, and only one of them is a bug** (#41):
+
+1. **The account is not in `STAFF_USERNAMES`.** Every `::` command is ignored with no message at all
+   (the handler body is behind `staffModLevel >= 3`), so *every* name reads as "broken" — including
+   the ones that work on a staff account. Measured 2026-12-05: on `w20` (not staff) all five of
+   `prieststart`/`ernestlever`/`haunted`/`waterfall_quest`/`pillar_waterfall_quest` gave no reply; on
+   `w06` (staff) all five answered.
+2. **The name does not exist.** Prints `unknown variable <name>` (added 2026-12-05 — it used to
+   return silently, indistinguishable from case 1).
+3. **`varp.protect` is set and the player is busy** — prints "Please finish what you are doing first."
+
+Both plain varps and varbits answer; `getvar` checks the varbit registry first, so a name that is
+both resolves as a varbit. `bots/_template/getvar_probe.ts` asks a list of names on whatever account
+it is handed (`VARS=... bash scripts/batch.sh <bot> getvar_probe.ts`), which is how the table above
+was produced.
+
 | command | does |
 | --- | --- |
 | `::speed <ms>` | **set the tickrate live** (min 20 ms) — the only way to change it without a restart |

@@ -286,6 +286,11 @@ export default class ClientCheatHandler extends ClientGameMessageHandler<ClientC
 
                 const debugname = args[0];
 
+                // Silence is not an answer: "no such variable", "the name is a varbit" and "this
+                // account is not staff" all looked identical from the client, which is what made a
+                // plain varp (`prieststart`) look broken while a varbit answered (#41). The staff gate
+                // itself is unchanged - a non-staff account still gets nothing for any cheat - but a
+                // staff account is now told which of the two it hit.
                 let varp: VarPlayerType | null = null;
                 const varbit = VarBitType.getByName(debugname);
                 if (varbit) {
@@ -307,6 +312,7 @@ export default class ClientCheatHandler extends ClientGameMessageHandler<ClientC
                 }
 
                 if (!varp) {
+                    player.messageGame('unknown variable ' + debugname);
                     return false;
                 }
 
