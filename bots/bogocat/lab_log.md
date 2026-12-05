@@ -1815,3 +1815,10 @@ have been false where it mattered:
 Verified with `w06` teleported onto the tile (staff reaches the state; the escape itself is ordinary
 play): door-without-amulet → riverside, and with the amulet → dropped → riverside, `surfaced=true`
 both times; `STAGE=exitwf` from inside → ledge → escape, `escaped=true`.
+
+**Fleet swept afterwards** (`server/engine/data/players/main/*.sav`: x/z/level sit at bytes 4-8, so the
+whole fleet's position is one small script away — no login needed). Before the fix three accounts were
+inside the waterfall: `w19` and `w24` in the pillar room (z 9910/9912) and `w06` on the ledge pocket.
+`STAGE=leave` freed all three — interior door -> ledge -> door-flood -> riverside (2527,3413) — and no
+account is now inside the waterfall or on the ledge. That is the acceptance test for #36, and it cost
+three batch runs instead of three operator teleports.
