@@ -18,7 +18,7 @@ declare const process: { env: Record<string, string | undefined> };
 import { runScript } from '../../sdk/runner';
 import type { BotActions } from '../../sdk/actions';
 import type { BotSDK } from '../../sdk/index';
-import { findRoute } from '../../scripts/lib/route';
+import { findRoute, neighbours } from '../../scripts/lib/route';
 import { eatUp, stayAlive, survey } from './survival';
 import {
     climb,
@@ -46,6 +46,86 @@ const pos = (sdk: any) => {
     const p = sdk.getState()?.player;
     return p ? { x: p.worldX, z: p.worldZ, level: p.level } : null;
 };
+/**
+ * The Waterfall ledge is a **pocket**, and getting off it is a door question, not a walking one
+ * (#36).
+ *
+ * `p_teleport(0_39_54_15_7)` — the rope on the dead tree, and the interior door
+ * `baxtorian_door_waterfall_quest` — both land on (2511,3463), and that tile has **no steppable
+ * neighbour** (`scripts/lib/route.ts neighbours()` returns nothing; the collision data is the
+ * engine's own). So the usual exit, the dead tree's `Climb`, is unreachable from it: its operable
+ * tiles are (2512,3464), (2512,3466), (2513,3465), (2511,3465) and none can be walked to.
+ *
+ * The one op that *is* accepted from the pocket is the ledge door at (2511,3464), and
+ * `quest_waterfall.rs2` says what it does:
+ *
+ *   amulet carried or worn -> p_teleport(0_40_154_15_5) = (2575,9861)  [back inside]
+ *   otherwise              -> "the corridor floods" -> p_teleport(fail_coord) = (2527,3413)
+ *
+ * so the way home is the door *without* Glarial's amulet. Dropping it is recoverable: the tomb is
+ * opened with Glarial's **pebble**, not the amulet, and the chest in the tomb hands the amulet back
+ * (`glarials_chest_open` search). Measured 2026-12-05 on w06: door -> flood -> (2527,3413).
+ */
+/** The Waterfall ledge proper: the rope landing, the three ledge doors and the dead tree. */
+const onLedge = (p: { x: number; z: number; level: number } | null): boolean =>
+    !!p && p.level === 0 && p.z >= 3460 && p.z <= 3472 && p.x >= 2505 && p.x <= 2525;
+
+const ledgeEscape = async (bot: BotActions, sdk: BotSDK): Promise<boolean> => {
+    const LEDGE_DOOR = { x: 2511, z: 3464, id: 2010 };
+    const here0 = pos(sdk);
+    if (!here0) return false;
+    const steppable = neighbours(here0.level, here0.x, here0.z);
+    const pocket = steppable.length === 0;
+
+    // Not a pocket: the tree's "Climb" is the ordinary way off the ledge and costs 8 hp.
+    if (!pocket) {
+        const tree = sdk.findNearbyLoc(/dead tree/i, { reachable: true });
+        if (!tree) {
+            console.log('[wf] ledge: not a pocket and no reachable dead tree: ' + JSON.stringify(here0));
+            return false;
+        }
+        await sdk.sendInteractLoc(tree.x, tree.z, (tree as any).id, 1).catch(() => null);
+        await sdk.waitForTicks(20).catch(() => null);
+        const end = pos(sdk);
+        console.log('[wf] ledge: climbed the dead tree -> ' + JSON.stringify({ pos: end, msgs: recentMessages(sdk, 4) }));
+        return !!end && Math.abs(end.z - 3413) <= 25;
+    }
+
+    // Pocket. The flood costs 8 hp, so do not start it on a nearly-dead account.
+    const p = sdk.getState()?.player;
+    if (p && p.hp <= 12) {
+        console.log(`[wf] ledge: pocket with ${p.hp}/${p.maxHp} hp — eating first (the flood costs 8)`);
+        await eatUp(bot, sdk, 0.7).catch(() => null);
+    }
+
+    // The door only floods when the amulet is neither carried nor worn.
+    const worn = (sdk.getState()?.equipment ?? []).some((e: any) => /glarial's amulet/i.test(e.name));
+    if (worn) {
+        await bot.unequipItem(/glarial's amulet/i).catch(() => null);
+        await sdk.waitForTicks(2).catch(() => null);
+    }
+    const held = sdk.findInventoryItem(/glarial's amulet/i);
+    if (held) {
+        const drop = await sdk.sendDropItem(held.slot).catch(() => null);
+        await sdk.waitForTicks(2).catch(() => null);
+        console.log('[wf] ledge: dropped Glarial\'s amulet so the door floods instead of going back inside ' +
+            JSON.stringify({ ok: (drop as any)?.success, stillHeld: !!sdk.findInventoryItem(/glarial's amulet/i) }));
+    }
+
+    const door = await sdk.sendInteractLoc(LEDGE_DOOR.x, LEDGE_DOOR.z, LEDGE_DOOR.id, 1).catch(() => null);
+    for (let t = 0; t < 25; t++) {
+        await sdk.waitForTicks(1).catch(() => null);
+        const now = pos(sdk);
+        if (now && (now.z > 6400 || Math.abs(now.x - 2511) > 3 || Math.abs(now.z - 3463) > 3)) break;
+    }
+    const end = pos(sdk);
+    const escaped = !!end && end.z <= 6400 && Math.abs(end.z - 3463) > 3;
+    console.log('[wf] ledge: pocket door ' + JSON.stringify({
+        pocket, steppable: steppable.length, ok: (door as any)?.success, pos: end, escaped, msgs: recentMessages(sdk, 5)
+    }));
+    return escaped;
+};
+
 const dump = (sdk: any, label: string) => {
     const st = sdk.getState();
     console.log(
@@ -627,10 +707,16 @@ await runScript(async ({ bot, sdk }) => {
     }
 
     if (STAGE === 'exitwf') {
-        // Out of the waterfall, with no damage. The interior door `baxtorian_door_waterfall_quest`
-        // (2575,9861) teleports to the ledge `0_39_54_15_7` = (2511,3463); the ledge has no
-        // hostiles within 50 tiles, which makes it the safe place to sit and regenerate. The other
-        // exits all hurt: the dead tree's "Climb" (8 damage) and the crossing rock's "Swim to".
+        // Out of the waterfall. The interior door `baxtorian_door_waterfall_quest` (2575,9861)
+        // teleports to `0_39_54_15_7` = (2511,3463) — which is a **one-tile pocket** with no
+        // steppable neighbour (#36), so "out" there is not out: the dead tree's Climb is
+        // unreachable from it and the only op accepted from the tile is the ledge door, which
+        // floods you to the riverside for 8 hp and costs Glarial's amulet.
+        //
+        // So this stage no longer *ends* on the ledge. It arrives, then runs the same escape
+        // `STAGE=leave` uses. `EXITWF_PARK=1` restores the old behaviour (sit on the ledge to
+        // regenerate — it really does have no hostiles within 50 tiles) for a deliberate reason,
+        // and says out loud that it parks a bot in the pocket.
         const INTERIOR_DOOR = { x: 2575, z: 9861 };
         const insideWaterfall = () => (pos(sdk)?.z ?? 0) > 9800 && (pos(sdk)?.x ?? 0) > 2500;
         if (!insideWaterfall()) {
@@ -641,6 +727,17 @@ await runScript(async ({ bot, sdk }) => {
         await sdk.waitForTicks(12).catch(() => null);
         console.log('[wf] interior door: ' + JSON.stringify({ ok: (door as any)?.success, pos: pos(sdk), msgs: recentMessages(sdk, 3) }));
         if (insideWaterfall()) throw new Error('did not get out of the waterfall');
+
+        if (process.env.EXITWF_PARK === '1') {
+            console.log('[wf] PARKED on the ledge (EXITWF_PARK=1): it is a pocket — leave with STAGE=leave (door without the amulet, 8 hp)');
+        } else if (onLedge(pos(sdk))) {
+            const out = await ledgeEscape(bot, sdk);
+            console.log('[wf] ledge escape: ' + JSON.stringify({ out, pos: pos(sdk) }));
+            if (!out) throw new Error('arrived on the ledge but could not leave it');
+        }
+        const fin = pos(sdk)!;
+        console.log('[wf] RESULT exitwf: ' + JSON.stringify(fin) +
+            ' escaped=' + (!onLedge(fin) && fin.z <= 6400));
     }
 
     if (STAGE === 'opendoor') {
@@ -754,16 +851,21 @@ await runScript(async ({ bot, sdk }) => {
             }
         }
 
-        // On the ledge (the only other place the chain parks a bot): dead tree -> the fail coord.
+        // On the ledge (the only other place the chain parks a bot). The tile the rope and the
+        // interior door both deliver to is a one-tile pocket with no steppable neighbour, so the
+        // dead tree's Climb is unreachable from it — `ledgeEscape` takes the door and the flood
+        // instead (#36). The band is the ledge itself (z 3460-3472, x 2505-2525), not the river
+        // south of it: the old `z < 3460` test never matched, because the pocket is at z **3463**.
         const end = pos(sdk)!;
-        if (end.z < 3460 && end.z > 3450) {
-            const tree = sdk.findNearbyLoc(/dead tree/i);
-            if (tree) {
-                await sdk.sendInteractLoc(tree.x, tree.z, (tree as any).id, 1).catch(() => null);
-                await sdk.waitForTicks(20).catch(() => null);
-            }
+        if (onLedge(end)) {
+            const out = await ledgeEscape(bot, sdk);
+            console.log('[wf] ledge escape: ' + JSON.stringify({ out, pos: pos(sdk) }));
         }
-        console.log('[wf] RESULT leave: ' + JSON.stringify(pos(sdk)) + ' surfaced=' + ((pos(sdk)?.z ?? 0) <= 6400));
+        const fin = pos(sdk)!;
+        // "Surfaced" is not `z <= 6400`: the ledge is at z 3463, above ground and still stranded. It
+        // means the mainland - any place with a route to it.
+        const escaped = !onLedge(fin) && fin.z <= 6400 && neighbours(fin.level, fin.x, fin.z).length > 0;
+        console.log('[wf] RESULT leave: ' + JSON.stringify(fin) + ' surfaced=' + escaped);
     }
 
     if (STAGE === 'pillars') {
