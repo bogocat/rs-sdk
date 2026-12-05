@@ -1692,3 +1692,49 @@ The lesson that cost the most and is now in `AGENTS.md`: **check the wiki before
 Two wrong hours came from deriving a lever order from the door table when the walkthrough states it
 in six lines, and from treating the secret lever as an entrance when the walkthrough says it is the
 exit.
+
+## 2026-12-05 — #42 and #40: two silent failures named, and Ernest finished on w20 and w22
+
+`continue the rs-sdk work` started from the two open bugs the previous session filed and could not
+close, and both turned out to be about *evidence* rather than mechanics.
+
+**#42 — an unrouted dispatch is not a failure, and it is not a success.** The claim in the issue was
+half right: `sendUseItemOnLoc` returns `success: true, data.routed: false` when the client could not
+route, and nothing reads `data`. But the suggested fix (promote it to `success: false`) would have
+broken the one op family that *does* work from range — the Waterfall rope `p_teleport`s from 8 tiles
+out with `routed: false`. So the result now carries `routed` and
+`warning: 'client_refused_to_approach'` at the top level, and the console line distinguishes
+`[bot] cant_reach:` (nothing was sent) from `[bot] unrouted:` (sent; usually discarded; judge by the
+effect). AGENTS.md names all three silent modes in one place.
+
+**#40 — the staircase was fine; the standing tile was wrong.** `spiralstairs#1738` is a **2x2** loc,
+and the engine only accepts the op from tiles `rsmod.reached` approves: east and south, never north.
+The old eight-neighbour retry was built around the loc's south-west tile — two of its eight sites are
+inside the footprint (blocked), and the east tile that works, (3106,3362), is not a neighbour of
+(3104,3362) at all. A probe (`bots/_template/stairs_probe.ts`) walked a 2x2 ring and climbed from
+(3106,3362) on `w20`, which had been parked there since 2026-12-04.
+
+The fix does not probe: `operableTiles()` in `scripts/lib/route.ts` calls the same `rsmod.reached`
+the engine's `Player.inOperableDistance` calls, and the world index now carries `width`/`length`/
+`angle`/`forceapproach` so it is answerable offline. `w22` then climbed from (3104,3364) — a
+*different* member of the same computed set — which is the useful part: the set generalises, the
+lucky tile did not. The secret-room ladder got the same treatment and stopped needing its
+hand-written neighbour list.
+
+**Ernest, finished twice over.** `w20` (all three parts, parked) handed in for **300 coins and 4 QP**;
+`w22` ran the whole quest in three sessions — tube, poison/fish-food, fountain gauge, bookcase,
+ladder, lever puzzle, 8to9 door, oil can, hand-in — for **300 coins and 6 QP**. Two more program
+findings fell out of it:
+
+1. **Don't pull the secret lever on the way in.** It teleports and runs `manor_bookcase_door`; `w22`
+   ended up in a pocket our collision map says connects to the ladder and the client refuses —
+   "I can't reach that!" three times from two tiles away. Default is now the bookcase search alone.
+2. **The hand-in is a `mes()` chain.** Eight ticks after the first page read `in_progress` for a quest
+   whose 300 coins had already been paid. The program clicks up to 25 pages until the journal says
+   `complete`. A verdict that reads the dialog instead of the journal is the same class of error as
+   `effectProven = xp > 0`.
+
+Lesson, same shape both times: **a `success: true` is a statement about bytes, and the answer to "why
+did nothing happen" is usually a predicate we can call ourselves** — `rsmod.reached` for "where can
+this loc be operated from", the journal for "did the quest finish", the inventory for "did the reward
+land".

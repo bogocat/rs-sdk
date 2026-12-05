@@ -661,12 +661,14 @@ await runScript(async ({ bot, sdk }) => {
             const searched = await bot.interactLoc(/^bookcase$/i, /search/i).catch((e: Error) => ({ success: false, message: e.message }));
             await sdk.waitForTicks(4).catch(() => null);
             say('secret bookcase: ' + JSON.stringify({ ok: (searched as any).success, msgs: recentMessages(sdk, 3) }));
-            if (process.env.NO_SECRET_LEVER !== '1') {
-                // The lever teleports the player (`p_teleport(coord,0,0,1)` then
-                // `manor_bookcase_door(coord,2,0,0)`), which can land you inside a walled pocket; the
-                // bookcase search alone already puts you in the secret room at `end_coord` (3096,3358),
-                // four tiles from the ladder. `NO_SECRET_LEVER=1` leaves the lever alone.
-                if (process.env.NO_SECRET_LEVER !== '1') await walkRoute(bot, sdk, SECRET_LEVER, { radius: 400 }).catch(() => null);
+            // The lever is NOT pulled unless asked for (`PULL_SECRET_LEVER=1`). It teleports the
+            // player to `end_coord` and then runs `manor_bookcase_door(coord,2,0,0)`; the bookcase
+            // search already leaves you at that same landing, four tiles from the ladder, and the
+            // lever's extra loc_change is what left w22 (2026-12-05) in a pocket our collision map
+            // believes is connected and the client refuses to walk — two tiles from the ladder, "I
+            // can't reach that!" three times. w21 completed with the search alone.
+            if (process.env.PULL_SECRET_LEVER === '1') {
+                await walkRoute(bot, sdk, SECRET_LEVER, { radius: 400 }).catch(() => null);
                 // The lever is behind the bookcase wall, so the client may not publish it even when we
                 // are next to it — fall back to the index row and dispatch by coordinate + id.
                 const lever = sdk.findNearbyLoc(/^lever$/i, { reachable: true }) ?? (() => {
@@ -683,9 +685,6 @@ await runScript(async ({ bot, sdk }) => {
                     await sdk.waitForTicks(6).catch(() => null);
                     say('secret lever: ' + JSON.stringify({ ok: (res as any)?.success, pos: pos(sdk), msgs: recentMessages(sdk, 3) }));
                 }
-                // The secret room is split by wall-flag seams: from `end_coord` (3096,3358) the ladder's
-                // approach is 8 tiles away, but wandering west puts you in a pocket that cannot reach
-                // it. Re-anchor on the landing before routing.
             }
             let down = await walkRoute(bot, sdk, LADDER_DOWN, { radius: 120 }).catch((e: Error) => ({ ok: false, message: e.message } as any));
             if (!down.ok) {
@@ -695,18 +694,17 @@ await runScript(async ({ bot, sdk }) => {
             if (!down.ok) say('walk to the ladder: ' + down.message);
             // The ladder is inside the secret room and the client does not always publish it; go by
             // the index row and verify by the plane change (a basement is z > 6400, not a new level).
-            // Explicit approach tile: the ladder's neighbours inside the secret room are split by
-            // wall seams, and generic routing lands in the wrong pocket (2 tiles away, refused).
-            // Try each tile adjacent to the ladder that our snapshot thinks is reachable; the
-            // client's own map can be stricter, so take the first one it actually walks to.
-            for (const spot of [{ x: 3092, z: 3363 }, { x: 3091, z: 3362 }, { x: 3093, z: 3362 }, { x: 3092, z: 3361 }]) {
+            // Stand where the op is accepted (`operableTiles`, the server's own rule) rather than on a
+            // hand-written list of neighbours; the client's map can still be stricter, so the tile is
+            // only taken when the walk actually lands on it.
+            const row = placed('loc', /^ladder$/i, LADDER_DOWN, { radius: 6 });
+            for (const spot of operableTiles(row, 2)) {
                 const w = await walkRoute(bot, sdk, spot, { radius: 120, openTiles: SECRET_ROOM_OPEN }).catch(() => null);
                 const at = pos(sdk);
-                const adjacent = Math.max(Math.abs(at.x - 3092), Math.abs(at.z - 3362)) <= 1;
-                say(`ladder approach (${spot.x},${spot.z}): ` + JSON.stringify({ ok: w?.ok, pos: at, adjacent }));
-                if (adjacent) break;
+                const onSpot = at.x === spot.x && at.z === spot.z;
+                say(`ladder approach (${spot.x},${spot.z}): ` + JSON.stringify({ ok: w?.ok, pos: at, onSpot }));
+                if (onSpot) break;
             }
-            const row = placed('loc', /^ladder$/i, LADDER_DOWN, { radius: 6 });
             const live = sdk.findNearbyLoc(/^ladder$/i, { reachable: true });
             if (live) {
                 const landed = await climb(bot, sdk, row, /climb-down/i);

@@ -656,3 +656,39 @@ the bookcase teleport alone puts you four tiles from the ladder), and after clim
 that same eastern lever (with the bookcase tiles declared open) to get out.
 
 Program: `bots/_template/quest_ernest.ts` (`STAGE=all|start|oddenstein|items|fountain|closet|basement|handin|verify`).
+
+### 2026-12-05 — the staircase was never broken, the standing tile was wrong
+
+`w20` and `w22` both completed from the bookcase path with no staff commands, and the two fixes that
+made the run reproducible are worth keeping in mind for every stair and ladder in this world:
+
+**"Adjacent" is not "operable".** The manor's L1→L2 spiral stairs (`spiralstairs#1738`, **2x2** at
+3104,3362, shape 10, angle 3) accept an op only from tiles the engine's `Player.inOperableDistance`
+allows — for this loc the **east** (3106,3362 / 3106,3363) and **south** (3104,3364 / 3105,3364)
+sides. The whole north ring is refused, which is exactly why `w21`'s eight-neighbour retry (built
+around the loc's south-west tile, so two of the eight sites were inside the footprint and blocked,
+and the east tile 3106 was outside the ring) never worked. `w20` climbed from (3106,3362) and `w22`
+from (3104,3364) — both in the computed set, neither guessable.
+
+The set is computed, not probed: `operableTiles()` in `scripts/lib/route.ts` calls
+`rsmod.reached(level, px, pz, loc.x, loc.z, width, length, 1, angle, shape, forceapproach)` — the
+same wasm call the engine makes — and the world index now carries `width`, `length`, `angle` and
+`forceapproach` for every placed loc, so any loc's approach tiles are answerable offline. The same
+change fixed the secret-room ladder: it climbs when you stand where the rule says, not where a
+hand-written neighbour list says.
+
+**Don't pull the secret lever on the way in.** It teleports to `end_coord` and runs
+`manor_bookcase_door`, and the collision map we ship believes the pocket it leaves you in connects to
+the ladder while the client does not — `w22` walked to two tiles away and got "I can't reach that!"
+three times, on a quest that had just told it "The lever opens the secret door!". The default is now
+the bookcase search alone (`PULL_SECRET_LEVER=1` to opt in), which lands four tiles from the ladder.
+
+**The hand-in is a `mes()` chain, not one page.** After "Have you found anything yet?" the script runs
+`mes()` + `p_delay` pages all the way to "Ernest hands you 300 coins."; a fixed 8-tick wait reports
+`in_progress` for a quest the server has already completed. The program now clicks through up to 25
+pages until the journal reads `complete`.
+
+**Scoreboard (2026-12-05):** `w21`, `w20` and `w22` complete with no staff commands (`w20` 300 coins /
+4 QP, `w22` 300 coins / 6 QP); `laser_link` and `w06` earlier, staff-assisted. `w20` also needed the
+`STAGE=handin` rerun to be *verifiable* rather than merely finished — the coins and the journal are
+the oracle, not the dialog text.
