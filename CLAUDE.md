@@ -113,6 +113,32 @@ something, or guessing a dialog option, read the data:
   (`questState`), or a game message. `bot.*` returning `success:false` ("Nothing happened")
   while the effect landed has been observed; so has the reverse.
 
+### Then check the wiki, before you derive anything
+
+The repo has its own `wiki/` (`wiki/quests/*.md`, `wiki/items`, `wiki/npcs`, `wiki/shops`,
+`wiki/skills`), and **it is the cheapest source there is for a *route or sequence*** — the order of
+lever pulls, the order of dialog branches, which room an item is in. The `.rs2` gives you mechanics
+(the exact branch strings, the bit layout, the item names); it does **not** tell you what order a
+human is meant to do things in, and deriving that order from a state machine is slow and easy to get
+wrong.
+
+That is not a hypothetical. On *Ernest the Chicken* (2026-12-04) a lever sequence was derived offline
+from `quest_haunted.rs2`'s door table — a BFS over the 64 lever states — and it was **wrong**. The
+OSRS wiki states it in six lines (`B then A down → door 1; D down → doors 2,3; B,A up → doors 3,4,5;
+E,F down → doors 6,7; C down → doors 7,6; E up → doors 6,8,3; door 9 → oil can`), and the same page
+also settled that the secret lever is the room's *exit*, not its entrance — a distinction that had
+cost hours of "the ladder is unreachable" probing. Both were in the first paragraph of the walkthrough.
+
+Order of operations, then:
+
+1. `wiki/` in this repo — check it first, it is offline and it is ours.
+2. `server/content/**` + `scripts/world-index.ts` — the spec for mechanics, ids, coords, bit layouts.
+3. **The OSRS wiki** (`oldschool.runescape.wiki`) for a walkthrough-shaped question (route, sequence,
+   "which room"). It is a *hint*, never the spec: this build differs (willows need Firemaking 30, the
+   Lumbridge castle range is quest-locked, the river spot is `_freshfish`). Verify every claim in-game
+   or against `server/content` before encoding it — and prefer a check that could have falsified it.
+4. Only then derive it yourself, and say in the commit that you did.
+
 ## Session Workflow
 
 This is a **persistent character** - you don't restart fresh each time. The workflow is:

@@ -1667,3 +1667,28 @@ branch).
 Remaining flake, recorded rather than papered over: the L1→L2 spiral staircase (`spiralstairs`,
 3104,3362) only takes from some tiles — `w20` climbed it first try, `w21` walked to it six times and
 stayed on L1. Needs the same treatment as the other stairs: an explicit adjacent approach tile.
+
+## 2026-12-04 (the flawless run) — w21 completes with no staff commands at all
+
+`w21` — no teleports, no `::setvar`, no debug anything — finished Ernest the Chicken end to end:
+journal `complete`, +300 coins, 46/46 HP. That is the bar: a bot with nothing but the program.
+
+What it took after the wiki correction:
+- `NO_SECRET_LEVER=1` for the way in (the bookcase teleport alone lands you four tiles from the
+  ladder; pulling the eastern lever first moves you into the unreachable pocket).
+- the **eastern lever** for the way out, with the bookcase tiles declared open (`openTiles`) because
+  our collision data still has them as a wall while the server has just opened them.
+- a **neighbour retry** around any staircase whose dispatch leaves the floor unchanged — the spiral
+  stairs to Oddenstein took on the first tile for `w20` and never for `w21`, and the difference is
+  only which side of the loc the bot stopped on.
+- the basement exit at the start of `goOddenstein` (a bot still underground fails every route at
+  6,000 tiles).
+
+Scoreboard: `laser_link` (staff-assisted) and `w06` (staff-assisted, wiki lever route) and **`w21`
+(clean)** are complete. `w20` holds all three parts and is parked on the manor's L1→L2 spiral stairs;
+`w22` holds the tube only (it lost the fish-food spawn to `w21`, the shared-spawn rule again).
+
+The lesson that cost the most and is now in `AGENTS.md`: **check the wiki before deriving a route.**
+Two wrong hours came from deriving a lever order from the door table when the walkthrough states it
+in six lines, and from treating the secret lever as an entrance when the walkthrough says it is the
+exit.

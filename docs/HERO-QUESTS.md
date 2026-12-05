@@ -632,3 +632,27 @@ area crosses wolf and highwayman country — measured with `scripts/route.ts`: 2
 within 2 tiles on Draynor <-> Waterfall, 3 on the golrie-ladder -> tombstone leg. That is why the
 chain buys everything on the west side first, then does the eastern block (book, golrie, tomb) in
 one push instead of shuttling.
+
+## Ernest the Chicken — complete on three accounts, one of them with no staff commands
+
+Route (from `wiki/quests/ernest-the-chicken.md` + the OSRS walkthrough, then verified in game):
+
+| step | where | how |
+| --- | --- | --- |
+| start | Veronica (3110,3330) | `p_choice2` option 1 |
+| stage 2 | Oddenstein (3110,3367 **L2**) | "I'm looking for a guy called Ernest." then "Change him back this instant!" |
+| rubber tube | closet (3111,3367) | spade (3120,3359) → compost heap (3084,3360) → **"Key"** → unlock the closet → grab → **use the key again to get out** (the door shuts behind you and `Open` always says "locked") |
+| pressure gauge | Fountain (3087,3334) | fish food (3108,3356 **L1**) + poison (3097,3366) → poisoned food on the fountain → **search twice** (the gauge lands on the second pass) |
+| oil can | basement (3092,9755) | search the bookcase (3097,3358) from its **east** side to enter the secret room, go down the ladder (3092,3362), then the wiki's lever route below |
+
+**The lever route** (authoritative from the OSRS wiki; an offline derivation from the door table was
+wrong): B,A down → door 1 · D down → doors 2,3 · B,A up → doors 3,4,5 · E,F down → doors 6,7 · C down
+→ doors 7,6 · E up → doors 6,8,3 · door 9 → oil can. Levers are bits 0..5; "down" is the bit set; the
+state resets when you climb out.
+
+**Two things that are easy to get backwards:** the secret lever is the room's **exit**, not its
+entrance (pulling it on the way in teleports you into a pocket that cannot reach the ladder — skip it,
+the bookcase teleport alone puts you four tiles from the ladder), and after climbing back up you need
+that same eastern lever (with the bookcase tiles declared open) to get out.
+
+Program: `bots/_template/quest_ernest.ts` (`STAGE=all|start|oddenstein|items|fountain|closet|basement|handin|verify`).

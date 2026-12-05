@@ -293,6 +293,26 @@ await runScript(async ({ bot, sdk }) => {
             await sdk.sendInteractLoc(stairs.x, stairs.z, (stairs as any).id, opt.opIndex).catch(() => null);
             await sdk.waitForTicks(6).catch(() => null);
             say(`stairs ${opt.text} (${stairs.x},${stairs.z}) -> L${pos(sdk).level}`);
+
+            // A dispatch that leaves the floor unchanged means the client refused it — we are not on a
+            // tile the stair is operable from. Try every adjacent tile before giving up: the manor's
+            // spiral stairs took first time for `w20` and never for `w21`, and the difference is
+            // purely which side of the loc the bot happened to stop on.
+            if (pos(sdk).level === startLevel) {
+                for (const [dx, dz] of [[0, 1], [1, 0], [0, -1], [-1, 0], [1, 1], [1, -1], [-1, 1], [-1, -1]] as const) {
+                    const spot = { x: stairs.x + dx, z: stairs.z + dz };
+                    const r = findRoute({ ...pos(sdk) }, { ...spot, level: pos(sdk).level }, { radius: 150, approachRadius: 1 });
+                    if (!r.ok) continue;
+                    const walked = await walkRoute(bot, sdk, spot, { radius: 150 }).catch(() => null);
+                    if (!walked?.ok) continue;
+                    const again = sdk.findNearbyLoc(/staircase|stairs/i, { reachable: true });
+                    const op2 = again ? (again.optionsWithIndex ?? []).find((o: any) => opRe.test(o.text)) : undefined;
+                    const res = await sdk.sendInteractLoc(spot.x, spot.z, (stairs as any).id, op2?.opIndex ?? opt.opIndex).catch(() => null);
+                    await sdk.waitForTicks(6).catch(() => null);
+                    say(`stairs retry from (${spot.x},${spot.z}): ` + JSON.stringify({ ok: (res as any)?.success, level: pos(sdk).level }));
+                    if (pos(sdk).level !== startLevel) break;
+                }
+            }
         }
         if (pos(sdk).level !== target) {
             const spot = target === 0 ? { x: 3108, z: 3366 } : { x: 3108, z: 3356 };
@@ -386,6 +406,14 @@ await runScript(async ({ bot, sdk }) => {
     };
 
     const goOddenstein = async (): Promise<void> => {
+        // He is on L2; a bot still in the basement has to come up first (the ladder, then the
+        // secret room's exit lever, then the manor's stairs) or every route fails at 6,000 tiles.
+        if (pos(sdk).z > 6400) {
+            await walkRoute(bot, sdk, BASEMENT_LADDER, { radius: 150 }).catch(() => null);
+            const up = await climb(bot, sdk, placed('loc', /^ladder$/i, BASEMENT_LADDER, { radius: 6 }), /climb-up/i).catch(() => null);
+            say('basement exit: ' + JSON.stringify({ up, pos: pos(sdk) }));
+            await leaveSecretRoom();
+        }
         // He is on L2 up the spiral stairs at (3105,3363); walking there from any floor works
         // because the client pathfinds within a plane and the stairs are the only way up.
         const walked = await walkRoute(bot, sdk, { x: ODDENSTEIN.x, z: ODDENSTEIN.z - 1 }, { radius: 400 });
