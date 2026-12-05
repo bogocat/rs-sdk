@@ -700,6 +700,18 @@ export interface ActionResult {
     reason?: string;
     /** Primitive actions report dispatch; porcelain actions may report observation/completion. */
     phase?: 'validation' | 'routing' | 'dispatch' | 'observation' | 'completion';
+    /**
+     * False when the op was written with no client route ("ap-range attempt").
+     *
+     * `success: true` then only means bytes were sent: most unrouted dispatches
+     * are discarded by the server with no game message and no
+     * `opFeedback.opRejectedCount` bump, though a few apply from range. Prefer
+     * `bot.*` porcelain, which walks into range before dispatching, and treat
+     * `routed === false` as "no evidence" rather than as an effect.
+     */
+    routed?: boolean;
+    /** Machine-readable qualification on a `success: true` that is weaker than it looks. */
+    warning?: 'client_refused_to_approach';
 }
 
 /**

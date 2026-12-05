@@ -393,10 +393,11 @@ wiki/
 
 **Wrong target** - Use more specific regex patterns: `/^tree$/i` not `/tree/i` (which matches "tree stump").
 
-**Everything succeeds and nothing happens** - The two silent failure modes. A
+**Everything succeeds and nothing happens** - Three silent failure modes. A
 `send*` returning success only means the client wrote bytes; it is not an ack.
 
 - **The client never sent anything.** The client pathfinds before every interaction, and when it can't route it returns `cant_reach` without writing a packet - so the server never replies "I can't reach that!" either. Check `reachable` on the target before using it. `find*` already prefers reachable matches; pass `{reachable: true}` to get `null` instead of an unreachable one.
+- **The client sent it unrouted.** Some interactions go out even when the route failed: the result is `success: true, routed: false, warning: 'client_refused_to_approach'`, with a console line beginning `[bot] unrouted:`. The server usually discards these with no message *and* no `opRejectedCount` bump (Draynor compost heap, both Waterfall pillars, the gnome cave entrance), but a few ap-range scripts genuinely apply from range (the Waterfall rope `p_teleport`s from 8 tiles out). So `routed === false` means **no evidence either way** - never read it as an effect, and never read it as a failure worth abandoning the target for.
 - **The server discarded the op.** A refused op (mid-action, stunned, target gone or out of view, bad option) gets `UNSET_MAP_FLAG` and nothing else - no message, no error. A blocking modal is worse: the op is accepted and the trigger never runs. Check `state.opFeedback.opRejectedCount` around a send, and gate loops on an observed effect rather than on a timer.
 
 Start small and build up!

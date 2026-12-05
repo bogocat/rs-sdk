@@ -73,7 +73,7 @@
 
 | Signature | Description |
 |---|---|
-| `async walkTo(x: number, z: number, tolerance: number = 3, options: { timeout?: number } = {}): Promise<ActionResult>` | Walk to coordinates using pathfinding, auto-opening doors. Bounds the whole route with options.timeout (default 120s), refuses stale state, and aborts on cancellation or death. |
+| `async walkTo(x: number, z: number, tolerance: number = 3, options: { timeout?: number; /** * Tiles a content script has opened at runtime (a quest door the collision data still * has as a wall). With these, the route is handed to the client directly — the SDK's own * pathfinder works off the static snapshot and would refuse — and the client clears the * named tiles for the duration of its BFS. */ openTiles?: Array<[number, number]>; } = {}): Promise<ActionResult>` | Walk to coordinates using pathfinding, auto-opening doors. Bounds the whole route with options.timeout (default 120s), refuses stale state, and aborts on cancellation or death. |
 
 ### Shopping
 
@@ -259,7 +259,7 @@
 
 | Signature | Description |
 |---|---|
-| `async sendWalk(x: number, z: number, running: boolean = true): Promise<ActionResult>` | Send walk command to coordinates. |
+| `async sendWalk(x: number, z: number, running: boolean = true, openTiles?: Array<[number, number]>): Promise<ActionResult>` | Send walk command to coordinates. |
 | `async sendInteractLoc(x: number, z: number, locId: number, option: number = 1): Promise<ActionResult>` | Interact with a location (tree, rock, door, etc). |
 | `async sendInteractNpc(npcIndex: number, option: number = 1): Promise<ActionResult>` | Interact with an NPC by index and option. |
 | `async sendInteractPlayer(playerIndex: number, option: number = 2, options: { approach?: boolean } = {}): Promise<ActionResult>` | Interact with a player by index and option (1-5). Option 2 = Attack (wilderness), 3 = Follow, 4 = Trade. |
@@ -609,6 +609,10 @@ interface ActionResult {
   reason?: string;
   /** Primitive actions report dispatch; porcelain actions may report observation/completion. */
   phase?: 'validation' | 'routing' | 'dispatch' | 'observation' | 'completion';
+  /** False when the op was written with no client route ("ap-range attempt"). `success: true` then only means bytes were sent: most unrouted dispatches are discarded by the server with no game message and no `opFeedback.opRejectedCount` bump, though a few apply from range. Prefer `bot.*` porcelain, which walks into range before dispatching, and treat `routed === false` as "no evidence" rather than as an effect. */
+  routed?: boolean;
+  /** Machine-readable qualification on a `success: true` that is weaker than it looks. */
+  warning?: 'client_refused_to_approach';
 }
 ```
 

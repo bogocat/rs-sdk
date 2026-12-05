@@ -13,6 +13,19 @@ export interface ActionResult {
     phase?: 'validation' | 'routing' | 'dispatch' | 'observation' | 'completion';
     /** Stable failure category suitable for retry decisions. */
     reason?: string;
+    /**
+     * False when the op was written with no client route ("ap-range attempt").
+     *
+     * `success: true` on such a result only means bytes were sent. Measured:
+     * most unrouted dispatches are discarded by the server with no message and
+     * no `opFeedback.opRejectedCount` bump (the Draynor compost heap, both
+     * Waterfall pillars, the gnome cave entrance), but a few genuinely apply
+     * from range (the Waterfall rope: `p_teleport`/`forcemove` from 8 tiles
+     * away). So this is a warning to inspect, not a failure to trust either.
+     */
+    routed?: boolean;
+    /** Machine-readable qualification on a `success: true` that is weaker than it looks. */
+    warning?: 'client_refused_to_approach';
 }
 
 export type ActionResultOrPromise = ActionResult | Promise<ActionResult>;
@@ -444,13 +457,23 @@ export class ActionExecutor {
     private wrapClientAction(result: ClientActionResult, successMsg: string, failMsg: string): ActionResult {
         if (result.success) {
             // routed:false = the op dispatched without a client route (ap-range
-            // attempt); the server owns the reach check from here. Surface it
-            // so callers can still blacklist genuinely unreachable targets.
+            // attempt); the server owns the reach check from here. It is NOT a
+            // failure (the Waterfall rope applies from 8 tiles away) and it is
+            // NOT silent either (most such ops are discarded with no message):
+            // say so in the result, at the top level, so a caller that only
+            // reads `success` is not the only reader that has to guess.
             if (result.routed === false) {
-                this.warnUnreachable(successMsg);
-                return { success: true, message: `${successMsg} (unrouted - ap-range attempt)`, phase: 'dispatch', data: { routed: false } };
+                this.warnUnreachable(successMsg, true);
+                return {
+                    success: true,
+                    message: `${successMsg} (unrouted - the client found no route and sent the op anyway; the server may discard it silently)`,
+                    phase: 'dispatch',
+                    routed: false,
+                    warning: 'client_refused_to_approach',
+                    data: { routed: false }
+                };
             }
-            return { success: true, message: successMsg, phase: 'dispatch' };
+            return { success: true, message: successMsg, phase: 'dispatch', routed: result.routed };
         }
         if (result.reason === 'cant_reach') {
             this.warnUnreachable(successMsg);
@@ -464,12 +487,13 @@ export class ActionExecutor {
     }
 
     /**
-     * Leave a trace when a route fails, because nothing else does: no packet is
-     * sent, so there is no game message and no error, and a loop that discards
-     * this ActionResult just looks like it is thinking. Rate limited per target
-     * so a tight retry loop doesn't bury the console.
+     * Leave a trace when a route fails, because nothing else does: either no
+     * packet is sent (a refusal before the write) or the op goes out with no
+     * client route and the server usually discards it without a message. Both
+     * look like a bot that is thinking, so say which one happened. Rate limited
+     * per target so a tight retry loop doesn't bury the console.
      */
-    private warnUnreachable(target: string): void {
+    private warnUnreachable(target: string, dispatched = false): void {
         const now = Date.now();
         const last = this.routeFailureWarnings.get(target) ?? 0;
         if (now - last < ActionExecutor.ROUTE_WARN_INTERVAL_MS) {
@@ -483,7 +507,11 @@ export class ActionExecutor {
         }
         this.routeFailureWarnings.set(target, now);
 
-        console.warn(`[bot] cant_reach: ${target} - no route, so nothing was sent and the server will not reply. Prefer a target whose \`reachable\` flag is true.`);
+        console.warn(
+            dispatched
+                ? `[bot] unrouted: ${target} - the client found no route and sent the op anyway. Most such ops are discarded silently (no game message, no opRejectedCount bump); a few ap-range scripts do apply. Judge by the effect, not by \`success\`.`
+                : `[bot] cant_reach: ${target} - no route, so nothing was sent and the server will not reply. Prefer a target whose \`reachable\` flag is true.`
+        );
     }
 
     // Show red click cross at an NPC's screen position
