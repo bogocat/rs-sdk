@@ -105,6 +105,11 @@ something, or guessing a dialog option, read the data:
   [--radius n] [--level n]` lists every map-placed loc, NPC spawn and ground item with world
   coords and floor (L0-L3). Basements are a separate region (z > 6400) on L0. Scouting is only
   for things that move or are script-spawned (`npc_add`).
+- **Where do I have to stand?** `operableTiles(loc)` in `scripts/lib/route.ts` answers it with the
+  engine's own rule (`rsmod.reached` with the loc's width/length/shape/angle/forceapproach), and the
+  index carries all of those. "Adjacent" is not "operable": the Draynor spiral stairs are a 2x2
+  loc operable only from the east and south sides, and a dispatch from the north is dropped with
+  no message (issue #40).
 - **What does it do / which option advances it?** Read the `.rs2` under
   `server/content/scripts/` (`[opnpc1,<npc>]`, `[oploc1,<loc>]`, `[opobj3,<obj>]`,
   `~p_choiceN(...)`). Quest dialog paths are exact strings there; take them with
