@@ -811,6 +811,10 @@ await runScript(async ({ bot, sdk }) => {
                 // pillar / raised rooms -> door #2002 (2568,9893) -> entry door #2000 -> ledge
                 for (let i = 0; i < 3; i++) {
                     const at = pos(sdk)!;
+                    // The last iteration's interior door teleports to the ledge (z 3463): once that
+                    // has happened the room loop is done, and continuing it just re-uses the key on
+                    // a door that is now 6,000 tiles away (noisy, and ten ticks wasted per run).
+                    if (at.z < 6400) break;
                     if (Math.abs(at.z - 9861) < 6) break;
                     await bot.walkTo(2568, 9894, 1, { timeout: 40_000 }).catch(() => null);
                     if (!(await useKey(2568, 9893))) {
