@@ -488,14 +488,26 @@ export function clickDialogOption(c: LiteClient, optionIndex = 0): boolean {
     const choicePending = (): boolean =>
         getDialogOptions(c).some(o => o.buttonType === ButtonType.BUTTON_OK);
 
+    // The latch has to expire. It is only ever meant to stop a *second* RESUME for the pause
+    // already answered, and every legitimate outcome clears it on the next packet (IF_OPENCHAT for
+    // the next page, IF_CLOSE when the script ends). A latch that is still set a second later means
+    // the RESUME was lost - and since the refusal is local and returns false, that turns into a
+    // dialog no program can advance: the same page forever, no message, no server reply (the shape
+    // that made a replacement-amulet conversation look like a dead server script, #38).
+    const RESUME_STALE_CYCLES = 50; // 50 * 20ms client cycles ≈ 1s, vs a local round trip of ~1-2ms
+    const resumeInFlight = (): boolean =>
+        c.resumedPauseButton &&
+        (c.resumedPauseButtonAt < 0 || c.loopCycle - c.resumedPauseButtonAt < RESUME_STALE_CYCLES);
+
     if (optionIndex === 0) {
         // Bare "continue". The resumedPauseButton guard mirrors the engine's
         // ResumePauseButtonHandler fix: sending a second RESUME while one is
         // pending re-picks the previous choice.
-        if (!c.resumedPauseButton && c.chatModalId !== -1 && !choicePending()) {
+        if (!resumeInFlight() && c.chatModalId !== -1 && !choicePending()) {
             c.writeOpcode(ClientProt.RESUME_PAUSEBUTTON);
             c.out.p2(c.chatModalId);
             c.resumedPauseButton = true;
+            c.resumedPauseButtonAt = c.loopCycle;
             return true;
         }
         return false;
@@ -512,12 +524,13 @@ export function clickDialogOption(c: LiteClient, optionIndex = 0): boolean {
 
     const option = options[optionIndex - 1];
     if (option.buttonType === ButtonType.BUTTON_CONTINUE) {
-        if (c.resumedPauseButton || choicePending()) {
+        if (resumeInFlight() || choicePending()) {
             return false;
         }
         c.writeOpcode(ClientProt.RESUME_PAUSEBUTTON);
         c.out.p2(option.componentId);
         c.resumedPauseButton = true;
+        c.resumedPauseButtonAt = c.loopCycle;
         return true;
     }
 

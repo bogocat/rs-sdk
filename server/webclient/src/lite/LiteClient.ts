@@ -126,6 +126,12 @@ export class LiteClient {
     messageTick: Int32Array = new Int32Array(100);
     messageSequence: number[] = new TypedArray1d(100, 0);
     resumedPauseButton = false;
+    /**
+     * Cycle at which the pending RESUME was written; -1 when none was sent. Only read while
+     * `resumedPauseButton` is set, so it never needs clearing - the flag is what expires.
+     * See clickDialogOption's `resumeInFlight`.
+     */
+    resumedPauseButtonAt = -1;
     selfSlot = -1;
     dialogInputOpen = false;
     socialInputOpen = false;
