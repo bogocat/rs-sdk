@@ -304,6 +304,15 @@ export async function runScript(
 
     const startTime = Date.now();
 
+    // The tier this run assumes (docs/DIRECTIVE.md). Printed only when it has been chosen, so the
+    // lab default keeps its existing output byte-for-byte. The guard itself lives where the
+    // assumption is made (bots/_template/tier.ts `requireT1`), not here: this line is the record,
+    // not the enforcement.
+    const tier = (process.env.RS_TIER ?? '').toLowerCase();
+    if (tier === 't2' || tier === 't3') {
+        console.log(`[tier] ${tier.toUpperCase()} — no staff commands, no server content files, no exported collision`);
+    }
+
     // Get bot/sdk either from connection or by connecting
     let bot: BotActions;
     let sdk: BotSDK;

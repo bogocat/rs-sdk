@@ -499,6 +499,7 @@ export function rewardVerifier(sdk: BotSDK, skill: string): () => boolean {
 // stood inside the box `scout.ts` had walked, two floors up, and the Restless Ghost's skull
 // was 16 tiles from where the bot stood. `seek()` stays for things that move (chickens, cows).
 // ---------------------------------------------------------------------------
+import { requireT1 } from './tier';
 import { findPlaced, type Placed } from '../../scripts/world-index';
 
 export type Here = { x: number; z: number; level: number };
@@ -799,6 +800,9 @@ export async function changeFloor(
         }
 
         if (here(sdk).level === start.level && opts.fallback && (opts.allowTeleport ?? process.env.ALLOW_TELEPORT === '1')) {
+            // T1-only, and guarded rather than assumed: a T2 run must fail here instead of quietly
+            // teleporting past the staircase it could not work out how to climb.
+            requireT1('the ::tele staircase unstick');
             const f = opts.fallback;
             const coord = `${f.level},${Math.floor(f.x / 64)},${Math.floor(f.z / 64)},${f.x % 64},${f.z % 64}`;
             await sdk.say('::tele ' + coord).catch(() => null);
