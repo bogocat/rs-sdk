@@ -176,3 +176,33 @@ client's is corroborated by the browser client (the reference implementation), t
 corroborated by nothing except itself. Adjudicating it needs one of: an engine-side dump of the same
 mapsquare for direct comparison, or a step-by-step walk test on a contested tile (e.g. 3216,3218
 export-only) with a raw `sendWalk` that bypasses the client's pathfinder.
+
+### Adjudication, same day: the live client walks through the static block
+
+`bots/_template/map_adjudicate.ts` asks the server about one contested edge, using the `openTiles`
+machinery from #39/#40 (declare both tiles open so the client's BFS will plan a step it would
+otherwise refuse, then read whether the player actually crosses).
+
+```
+[adj] approach {"ok":true,"pos":{"x":3205,"z":3201,"level":0}}
+[adj] plain walk {"ok":true,"msg":"Walking to (3205, 3202)","pos":{"x":3205,"z":3202,"level":0}}
+[adj] RESULT {"serverAcceptedTheStep":true,"verdict":"export right, client map under-reports this edge"}
+```
+
+The **plain** walk worked — no declaration needed. So the live client's map does not block that edge
+at all, while the same client code, built offline from the static index, does (`W_S` set on the tile).
+
+The difference is the **overlay**: `SceneLite` keeps a map of loc mutations (`loc_add` / `loc_del` /
+`loc_change`) the server sends on login and during play, and `ensureCollision()` folds them into the
+collision rebuild (`overlayEntries`). The offline build in `scripts/cache-collision.ts` has no overlay,
+so it is comparing the *static* client map against the export — and the export reflects the server's
+loc state, which is what the overlay brings.
+
+Two consequences for the T2 work:
+
+1. The measured divergence is not purely a decode difference. Some of it is **runtime state a client
+   receives as packets** — which is T2-legal and must be part of any portable map, so a T2 router has
+   to rebuild from the client's scene (static index + overlay), not from a static dump.
+2. The instrument's numbers are a *floor* on the static maps' difference, not a statement about what a
+   bot experiences. The comparison to trust is "live client collision vs export", which needs the
+   client's own maps, not an offline rebuild of them.
