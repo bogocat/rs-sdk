@@ -179,14 +179,17 @@ So, in order:
    *decision number* comes from (ledger, rates, status), the community account, or a rebuild/
    migration: one independent reviewer pass, verified against real fixtures — one reviewer, not
    a committee. Secrets or anything touching `bogocat`'s profile: operator go first.
-7. **No network lookups for game facts.** Mechanics, rates, levels, prices, spots, quest
-   branches and teleport gates come from `server/content/**` (rs2 + configs + pack),
-   `scripts/world-index.ts`, `learnings/`, the local `wiki/`, or a measurement of your own.
-   The historical game is not the spec: this build differs (willows need Firemaking 30, the
-   river spot is `_freshfish`, the castle range is quest-locked). If the repo cannot answer it,
-   it is a hypothesis to measure — not a thing to look up. Observed cost of getting this wrong:
-   reasoning from memory produced a wrong cost model (travel "paid every session" — position
-   persists, `PlayerLoading.ts:75`) and two wasted queries for facts the configs already had.
+7. **External sources are priors; this build is the spec** (revised 2026-12-05 — see
+   `docs/DIRECTIVE.md`). Mechanics, rates, levels, prices, spots, quest branches and teleport gates
+   still come from `server/content/**` (rs2 + configs + pack), `scripts/world-index.ts`,
+   `learnings/`, the local `wiki/`, or a measurement of your own — but the OSRS wiki, transcripts,
+   other bot frameworks' notes and public map dumps are now **allowed and encouraged as priors**,
+   because a portable agent (T2/T3) would have them too. What has not changed is the discipline:
+   every fact a program encodes must name the observation that could falsify it against *this*
+   build, and that observation must have run. The historical game is not the spec and the wiki is
+   wrong about this build (willows need Firemaking 30, the river spot is `_freshfish`, the castle
+   range is quest-locked). Observed cost of getting this wrong: reasoning from memory produced a
+   wrong cost model (travel "paid every session" — position persists, `PlayerLoading.ts:75`).
 8. **A boolean is not a measurement.** `effectProven = xp > 0` cost a session table that
    threw away the best sessions and blessed the worst (#1). When a verdict drives a policy,
    record the facts it is made of (`scripts/lib/session-outcome.ts`), and prefer the

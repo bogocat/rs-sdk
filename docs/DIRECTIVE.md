@@ -1,0 +1,117 @@
+# Directive — portable agents, not privileged scripts
+
+Status: **decided 2026-12-05** by the operator. Supersedes the objective statement in
+`docs/ACCOUNT-PROGRESSION.md` §0 and the "no network lookups" rule in `AGENTS.md`.
+Kept, not superseded: `docs/AGENT-DESIGN.md` (capability model, trace format) and every
+measurement rule in `AGENTS.md` that is about *evidence* rather than about *where information
+may come from*.
+
+---
+
+## 1. The directive
+
+> **Build agents that could play RuneScape on a client we do not control.**
+>
+> The privileged SDK in this repo is a *lab*: it exists to find facts quickly, not to be the
+> deliverable. A capability counts when it runs on an unmodified / third-party client — this
+> LostCity server, another 2004scape server, or a RuneLite client on OSRS free-to-play — with no
+> staff commands, no server content files, and no human in the loop.
+
+Two consequences, both deliberate:
+
+- **Information provenance becomes a design constraint.** The old rules answered "may I look
+  that up?" The new question is "could a bot on someone else's client have known that?", and if
+  not, the capability is lab-only until it has a portable source.
+- **The scoreboard stops being the objective.** Levels and quest points are the *evidence* that a
+  capability works; the objective is how much of the game the fleet can drive at the lowest tier it
+  claims. A session that closes five silent-failure classes and un-strands three accounts is
+  on-objective even if it moved no xp.
+
+## 2. Tiers
+
+Every program declares the tier it claims. The claim is testable, so it is measured, not asserted.
+
+| tier | what it may assume | what it must not touch | works on |
+| --- | --- | --- | --- |
+| **T1 privileged** | everything: `/api/exportCollision`, `server/content/**` via `scripts/world-index.ts`, staff `::` oracles, the gateway, 6× tick | — (it is the lab) | this fork only |
+| **T2 portable protocol** | the client's own packets and cache: inventory, equipment, dialog text+options, chat, quest journal, position/plane, nearby entities; the map from a **public cache**, not from our engine's export; external priors (wiki, transcripts, other frameworks) | staff `::` commands, `server/content/**`, `sdk/collision-data.json` from our export, our gateway's extra state, server tick rate | our server; any protocol-compatible 2004scape/LostCity server; anything a RuneLite-shape plugin can feed |
+| **T3 vision** | pixels and the keyboard/mouse: screenshots, template/colour/YOLO detection, OCR | everything above | any client, including official OSRS |
+
+T2 is the **floor for quests and skills** (operator decision). T3 exists because RuneLite-on-OSRS
+and the official client are in scope, and because it is the only tier that is client-agnostic by
+construction. T1 stays forever as the lab — it is how facts T2/T3 need get found cheaply.
+
+## 3. Rules
+
+Replaced:
+
+| old rule | new rule | why |
+| --- | --- | --- |
+| "No network lookups for game facts." | **External sources are priors, welcome and encouraged.** Every fact a program encodes must name the observation that could falsify it *against this build*, and that observation must have run. | The ban existed because the wiki is wrong about this build (willows need FM 30, the river spot is `_freshfish`, the castle range is quest-locked). That argues for verification, not ignorance. Other frameworks' notes, transcripts and map dumps are exactly the priors a portable bot would have. |
+| "Done = a fresh account, one session." | **Done = the claimed tier, end-to-end, on a fresh account, with the oracle moved** (journal, inventory, xp, or quest points). T1 may do it in one session; T2/T3 may be resumable, and must be idempotent. | Ernest took three sessions; Waterfall is a stage machine. The invariant that matters is "reruns converge", not "one sitting". |
+| (implicit) staff commands are a normal tool | **Staff may create a state; never resolve one.** Reaching a broken tile with `::tele` to measure it is correct. An escape that uses `::tele`, `::give` or `::setvar` is a lab finding, not a capability. | Two of this week's fixes were found by teleporting onto a broken tile and then proving an ordinary-play escape. The distinction is what made the result portable. |
+| (implicit) our collision export is the map | **The map must be derivable from the public cache** (the artifact every client downloads), or from observation. `sdk/collision-data.json` is a T1 convenience until it is regenerated from cache; `scripts/world-index.ts` (built from `server/content/**`) is T1-only. | This is the single biggest portability leak: every routing/positioning result in `docs/ROUTING.md` currently rests on server files. |
+| (implicit) the server is the spec | **The server is the spec for this server; the client is the spec for portable behaviour.** Where they differ, the difference is a bug or a build-specific quirk, and gets recorded as one. | Unchanged in substance for T1 work, but it stops "read the rs2" from being a portable answer. |
+
+Kept, unchanged, and load-bearing:
+
+1. **Effects are the oracle.** A `send*` that returns success has written bytes, not caused
+   anything. Judge by inventory/xp/journal/messages, and check `opFeedback.opRejectedCount`.
+2. **Name the check that could have falsified the claim** — in commits, issues and code comments.
+   An assertion from a check that could not have failed is the repo's dominant failure mode
+   (see `bots/bogocat/lab_log.md` 2026-12-05: a "dead server script" that was a locally refused
+   click).
+3. **Never end a session in a state the program cannot leave** (the Waterfall pocket, #36).
+4. **Instrument before you program.** A new class of interaction gets a `*_probe.ts` first
+   (`stairs_probe`, `ledge_probe`, `urhney_probe`, `getvar_probe` are the model).
+5. **Bones before breadth.** A bot that dies keeps nothing; `survival.ts`, `repair.ts` and the food
+   chain are preconditions, not optional.
+
+## 4. What T2 needs, per capability
+
+| capability | T2 source on our server | T2 source on a RuneLite client | status |
+| --- | --- | --- | --- |
+| inventory / equipment | packets → `lite/` state | plugin event bus | **already T2** |
+| dialog text + options, chat | packets → `lite/` state | plugin / widget dump | **already T2** |
+| quest journal (`questState`) | quest-tab interface | same widget tree | **already T2** |
+| position, plane, nearby NPCs/locs | packets + scene | scene/plugin | **already T2** |
+| **collision map** | `/api/exportCollision` (T1) | cache-derived (RuneLite does this) | **gap: needs a cache path** |
+| **world index (loc/NPC coords)** | `server/content/**` (T1) | cache map dump + observation memory | **gap: same cache path** |
+| quest varps (`::getvar`) | staff cheat (T1) | not available | **drop; journal-only** |
+| tick rhythm | gateway, no GUI latency | ~600 ms GUI, input queue | **gap: pacing** |
+
+So the portability work is smaller than it looks: five of eight capabilities are already
+packet-derived. The two real gaps are **one shared artifact (a cache-derived map)** and **pacing**.
+
+## 5. Consequences, stated up front
+
+- The QP ladder to Dragon Slayer (32 QP) is slower at T2: no `world-index` coordinates, no staff
+  teleports to unstick, real 600 ms ticks. That is the price of a result that transfers.
+- Every routing result in `docs/ROUTING.md`, and everything built on `scripts/lib/route.ts`, is T1
+  until the map comes from cache. Those files should carry a T1 badge rather than silently imply
+  portability.
+- T3 will be 10–100× slower per action than T1. It is for *coverage*, not for throughput: "can the
+  agent do this at all on an opaque client?" — then T2/T1 for volume.
+
+## 6. First milestones (in order)
+
+1. **`docs/DIRECTIVE.md`** (this file) + `AGENTS.md` patched to match. Make the tiers visible where
+   an agent actually reads.
+2. **A tier guard that fails**: `RS_TIER=t2` makes privileged calls throw at runtime, plus a static
+   check that flags `scripts/world-index`, `sdk/collision-data.json` and `::` chat in a program's
+   import graph. A tier claim that cannot fail is not a measurement.
+3. **Run one existing program under the guard** and record what it actually needed. That list is the
+   T2 backlog, measured rather than guessed.
+4. **Cache-derived map**: read maps out of the client cache into the same shape `world-index` emits,
+   so routing/world data becomes a public artifact. This is the load-bearing one.
+5. **First T2-native quest** (a dialog-only one: Rune Mysteries / Doric's / Sheep Shearer), then the
+   QP ladder, then Dragon Slayer.
+
+## 7. Open questions
+
+- Which RuneLite-side bridge is the reference for T2-on-OSRS: a plugin we ship (Java, state over
+  localhost) or a screen-only T3 bot with RuneLite as just another client? The plugin keeps T2
+  semantics; the screen keeps one code path. Probably both, with the plugin as the primary.
+- Whether the fleet's board metric (`docs/ACCOUNT-PROGRESSION.md`) should keep running at all, now
+  that `bogocat` on the community server is the only place it means anything. Recommendation: keep
+  it as one dashboard, stop treating it as the objective.

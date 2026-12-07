@@ -3,6 +3,37 @@
 You're here to play the mmo game through the progressive development of botting scripts, starting small then adapting to your desires and ideas.
 It is strongly recommended to get started and make the first step towards your goals, then researching and learning as you go.
 
+## The prime directive (read `docs/DIRECTIVE.md` before planning anything)
+
+**Build agents that could play on a client we do not control.** The privileged SDK here is a *lab*:
+it exists to find facts quickly, not to be the deliverable. A capability counts when it runs on an
+unmodified or third-party client — this LostCity server, another 2004scape server, or a RuneLite
+client on OSRS free-to-play — with **no staff commands, no server content files, and no human**.
+
+Every program declares a **tier**, and the claim is testable:
+
+| tier | may assume | works on |
+| --- | --- | --- |
+| **T1 privileged** | `/api/exportCollision`, `server/content/**` via `world-index.ts`, staff `::`, the gateway, 6× tick | this fork only (the lab) |
+| **T2 portable protocol** | the client's own packets and cache: inventory, dialog, chat, quest journal, position, nearby entities; a **cache-derived** map; external priors | our server and any protocol-compatible 2004scape/LostCity server |
+| **T3 vision** | screenshots + mouse/keyboard only | any client, including official OSRS |
+
+Quests and skills are **T2-native** (operator decision, 2026-12-05): build them so they do not
+import `scripts/world-index`, `sdk/collision-data.json`, or send `::` commands. T1 stays as the lab
+and is the fastest way to find facts the portable tiers need.
+
+Three rules that follow from it, and two that survive unchanged:
+
+- **Staff may create a state, never resolve one.** Teleporting onto a broken tile to measure it is
+  correct; an escape that uses `::tele`/`::give`/`::setvar` is a lab finding, not a capability.
+- **External sources are priors now.** The wiki, transcripts, other frameworks' notes and map dumps
+  are allowed and encouraged — a portable agent would have them. What is still mandatory: name the
+  observation that could falsify the claim against *this* build, and run it.
+- **Done = the claimed tier, end-to-end, on a fresh account, with the oracle moved** (journal,
+  inventory, xp, quest points), idempotent on rerun. One session is a T1 convenience, not the bar.
+- Unchanged: **effects are the oracle** (a `send*` success is bytes, not a result), and **never end a
+  session in a state the program cannot leave**.
+
 ## First Time Setup
 
 **Create a new bot using the setup script:**
