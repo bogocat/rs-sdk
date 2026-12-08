@@ -6,12 +6,18 @@
 // same id, coords, level, shape, name and ops — because they decode the same game data by different
 // routes. Anything that does not agree is a finding, not a tolerance.
 
-import { describe, expect, test } from 'bun:test';
+import { beforeEach, describe, expect, test } from 'bun:test';
 
 import { activeWorldIndex, findPlaced, loadWorldIndex, resetWorldIndex, useContentWorldIndex, useWorldIndex } from '../world-index';
 import type { Placed } from '../world-index';
 
 const REGION = { x: 3222, z: 3218, radius: 24 }; // Lumbridge: castle, fences, shops, the river
+
+// The source registry is global and bun runs files concurrently: start each test from the T1 source,
+// then let the test install whatever it is actually testing.
+beforeEach(async () => {
+    await useContentWorldIndex();
+});
 
 describe('the index is installed, not assumed', () => {
     test('querying with no source installed fails with the fix in the message', () => {

@@ -54,23 +54,27 @@ describe('T2 map, built from what a client downloads', () => {
     const origin = ORIGIN;
 
     test.skipIf(!serverUp)('the client map agrees with the export on the Waterfall pocket', async () => {
-        const { useClientCollision } = await import('../lib/collision-client');
-        const provider = await useClientCollision({ origin, near: WATERFALL_POCKET, quiet: true });
+        // Built directly, *not* installed: the provider registry is a process-level choice (one map
+        // per run), and bun runs test files concurrently in one process — installing here would swap
+        // the map under another file's five-second region BFS. The registry itself is covered by the
+        // fast test at the top of this file.
+        const { ClientCollisionProvider } = await import('../lib/collision-client');
+        const provider = await ClientCollisionProvider.create({ origin, near: WATERFALL_POCKET, quiet: true });
         expect(provider.tier).toBe('t2');
-        expect(activeCollision()).toBe(provider);
         // Same facts as the T1 test above, answered from /ondemand.zip + the browser's CollisionMap.
         expect(provider.walkable(0, WATERFALL_POCKET.x, WATERFALL_POCKET.z)).toBe(true);
         for (const [dx, dz] of [[0, -1], [1, 0], [0, 1], [-1, 0]] as const) {
             expect(provider.canStep(0, WATERFALL_POCKET.x, WATERFALL_POCKET.z, dx, dz)).toBe(false);
         }
-        // And the router's own predicates work unchanged on it.
+        // And the router's own predicates work unchanged on it, when it *is* the installed map.
+        useCollision(provider);
         expect(neighbours(0, WATERFALL_POCKET.x, WATERFALL_POCKET.z)).toEqual([]);
         useCollision(exportCollision); // leave the shared registry as the rest of the suite expects
     }, 60_000);
 
     test.skipIf(!serverUp)('outside its loaded area the client map says "unknown", never "yes"', async () => {
-        const { useClientCollision } = await import('../lib/collision-client');
-        const provider = await useClientCollision({ origin, near: WATERFALL_POCKET, quiet: true });
+        const { ClientCollisionProvider } = await import('../lib/collision-client');
+        const provider = await ClientCollisionProvider.create({ origin, near: WATERFALL_POCKET, quiet: true });
         // 400 tiles away is well outside a 104x104 build area.
         expect(provider.covers(0, WATERFALL_POCKET.x + 400, WATERFALL_POCKET.z)).toBe(false);
         expect(provider.walkable(0, WATERFALL_POCKET.x + 400, WATERFALL_POCKET.z)).toBe(false);

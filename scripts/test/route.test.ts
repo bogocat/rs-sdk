@@ -9,17 +9,21 @@
 //   - the Tree Gnome Village interior has no walkable adjacency to the mainland at all, which is
 //     why a session of tile probing found nothing: there was nothing to find by walking.
 
-import { describe, expect, test } from 'bun:test';
+import { beforeEach, describe, expect, test } from 'bun:test';
 
 import { approachCandidates, canStep, findRoute, operableApproach, operableTiles, reachableRegion, toWaypoints, walkable } from '../lib/route';
 import { avoidTiles, hostilesNear, hostileSpawns } from '../lib/hostiles';
 import { selectExportCollision } from '../lib/route';
 
 // The router and the world index are provider-agnostic (docs/DIRECTIVE.md): these tests assert the
-// T1 map's behaviour, so they install both explicitly rather than relying on an import side effect.
-await selectExportCollision();
+// T1 map's behaviour, so they install both explicitly. `beforeEach` rather than once at module load
+// because bun runs test *files* concurrently in one process and the provider registry is global —
+// another file (collision-provider.test.ts) deliberately switches it to the client map.
 const { useContentWorldIndex } = await import('../world-index');
-await useContentWorldIndex();
+beforeEach(async () => {
+    await selectExportCollision();
+    await useContentWorldIndex();
+});
 
 const LUMBRIDGE = { x: 3222, z: 3218, level: 0 };
 
