@@ -70,26 +70,25 @@ describe('tier-check (static): the leak is an import, so the check reads imports
         const probe = run('bots/_template/probe.ts');
         expect(probe.tier).toBe('t2');
 
-        // `waterfall.ts` imports world-index (server content) and route (the collision export).
+        // `waterfall.ts` places things by the content-derived index.
         const waterfall = run('bots/_template/waterfall.ts');
         expect(waterfall.tier).toBe('t1');
         expect(waterfall.reasons.join('\n')).toMatch(/world-index/);
-        expect(waterfall.reasons.join('\n')).toMatch(/collision/);
+        // …but not for the router's sake any more: the collision seam (docs/DIRECTIVE.md) took
+        // `scripts/lib/route.ts` off the privileged list, and the export moved behind its own module.
+        expect(waterfall.reasons.join('\n')).not.toMatch(/lib\/route|collision-data|pathfinding/);
     }, 30_000);
 
-    test('every quest program is T1 today — that list IS the T2 backlog', async () => {
+    test('quest programs are T1 today, and only for the world index — that is the remaining backlog', async () => {
         const { execFileSync } = await import('child_process');
         const out = JSON.parse(execFileSync('bun', ['scripts/tier-check.ts', '--json'], { cwd: ROOT, encoding: 'utf8' }));
         const quests = out.programs.filter((p: any) => /quest_/.test(p.file));
         expect(quests.length).toBeGreaterThan(0);
-        for (const q of quests) {
-            expect(q.tier).toBe('t1');
-        }
-        // And the reason is the same for all of them: they route, or they place things by index.
+        for (const q of quests) expect(q.tier).toBe('t1');
+
         const why = new Set<string>();
         for (const q of quests) for (const r of q.reasons) why.add(r.split(' — ')[0]!);
-        expect([...why].sort()).toEqual(
-            expect.arrayContaining(['sdk/collision-data.json', 'scripts/lib/route.ts', 'scripts/world-index.ts'])
-        );
+        // Exactly two modules, and they are the same one twice: `hostiles.ts` reads `world-index.ts`.
+        expect([...why].sort()).toEqual(['scripts/lib/hostiles.ts', 'scripts/world-index.ts']);
     }, 30_000);
 });

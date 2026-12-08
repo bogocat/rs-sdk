@@ -22,7 +22,7 @@
 //   - **build-area edges**: the client clips the outer ring of its 104x104 build area, so only the
 //     interior is compared.
 
-import { canStep, ensureCollision, walkable } from './lib/route.js';
+import { canStep, selectExportCollision, walkable } from './lib/route.js';
 
 // The webclient package is type-checked by its own config (`bun run typecheck:webclient`), which is
 // where `#/...` resolves; the root config has no such paths, so these are loaded *untyped* on
@@ -139,7 +139,7 @@ function t2Reachable(level: number, from: { x: number; z: number }, to: { x: num
 
 // ---- T1: the engine export our scripts route on --------------------------------------------
 
-ensureCollision();
+await selectExportCollision();
 
 type DoorRow = [number, number, number] | { x: number; z: number; level: number };
 const exported = (await import('../sdk/collision-data.json', { with: { type: 'json' } })).default as unknown as {

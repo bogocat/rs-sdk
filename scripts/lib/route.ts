@@ -30,7 +30,7 @@
 //    from wherever the player actually is after each leg.
 
 import * as rsmod from '../../server/vendor/rsmod-pathfinder';
-import { initPathfinding, isTileWalkable } from '../../sdk/pathfinding';
+import { activeCollision, collision, type CollisionProvider } from './collision-provider';
 
 export type Tile = { x: number; z: number; level: number };
 
@@ -120,47 +120,39 @@ const DIRS: ReadonlyArray<readonly [number, number]> = [
     [1, -1], [1, 1], [-1, 1], [-1, -1],
 ];
 
-let ready = false;
-
-/** Every collision bit, for reconstructing a tile's flags on a runtime that offers no raw getter. */
-const COLLISION_BITS: number[] = Object.values(rsmod.CollisionFlag).filter(
-    (v): v is number => typeof v === 'number' && v !== 0,
-);
-
-/** Read a tile's raw flag word by testing each bit. */
-function readFlags(x: number, z: number, level: number): number {
-    let flags = 0;
-    for (const bit of COLLISION_BITS) {
-        if (rsmod.isFlagged(x, z, level, bit)) flags |= bit;
-    }
-    return flags;
-}
-
 /**
- * Initialise the collision snapshot. `initPathfinding` logs its load stats to stdout, which
- * would corrupt `--json` output, so the line is captured and re-emitted on stderr.
+ * Install the engine export as this run's map, unless one is already installed.
+ *
+ * Kept because every existing caller says `ensureCollision()` before routing, and that call is a
+ * perfectly good statement of *what* it wants. The difference now is that it is a choice of provider
+ * rather than an import side effect: a T2 run installs the client map instead (see
+ * `collision-client.ts`), and nothing in this file cares which.
  */
 export function ensureCollision(): void {
-    if (ready) return;
-    const original = console.log;
-    console.log = (...args: unknown[]) => console.error(...args);
-    try {
-        initPathfinding();
-    } finally {
-        console.log = original;
+    if (!activeCollision()) {
+        throw new Error(
+            'no collision provider installed: call `await selectExportCollision()` (T1, this server\'s ' +
+                'export) or `await useClientCollision({...})` (T2, the map a client builds) before routing'
+        );
     }
-    ready = true;
+}
+
+/** Load and install the T1 provider (the engine export). Returns it for callers that want it. */
+export async function selectExportCollision(): Promise<CollisionProvider> {
+    const { exportCollision } = await import('./collision-export');
+    const { useCollision } = await import('./collision-provider');
+    return useCollision(exportCollision);
 }
 
 export function walkable(level: number, x: number, z: number): boolean {
     ensureCollision();
-    return isTileWalkable(level, x, z);
+    return collision().walkable(level, x, z);
 }
 
 /** Can the player step from (x,z) by (dx,dz)? Direction-aware: respects wall flags between tiles. */
 export function canStep(level: number, x: number, z: number, dx: number, dz: number): boolean {
     ensureCollision();
-    return rsmod.canTravel(level, x, z, dx, dz, 1, 0, rsmod.CollisionType.NORMAL);
+    return collision().canStep(level, x, z, dx, dz);
 }
 
 /** The eight neighbours of a tile that the player could step onto. */
@@ -237,7 +229,7 @@ export function reachableRegion(level: number, x: number, z: number, radius: num
                 if (Math.abs(nx - x) > radius || Math.abs(nz - z) > radius) { bounded = true; continue; }
                 const k = key(nx, nz);
                 if (seen.has(k)) continue;
-                if (!rsmod.canTravel(level, cx, cz, dx, dz, 1, 0, rsmod.CollisionType.NORMAL)) continue;
+                if (!canStep(level, cx, cz, dx, dz)) continue;
                 seen.add(k);
                 next.push([nx, nz]);
                 if (nx < minX) minX = nx;
@@ -301,7 +293,7 @@ function bfsPlain(
                 if (Math.abs(nx - sx) > radius || Math.abs(nz - sz) > radius) { bounded = true; continue; }
                 const nk = key(nx, nz);
                 if (prev.has(nk)) continue;
-                if (!rsmod.canTravel(level, cx, cz, dx, dz, 1, 0, rsmod.CollisionType.NORMAL)) continue;
+                if (!canStep(level, cx, cz, dx, dz)) continue;
                 prev.set(nk, key(cx, cz));
                 const d = cheb(nx, nz);
                 if (!nearest || d < nearest.d) nearest = { x: nx, z: nz, d };
@@ -384,7 +376,7 @@ function search(
             const nk = key(nx, nz);
             const next = cost + 1 + (options.penalty?.has(nk) ? penaltyCost : 0);
             if (next >= (best.get(nk) ?? Infinity)) continue;
-            if (!rsmod.canTravel(level, cx, cz, dx, dz, 1, 0, rsmod.CollisionType.NORMAL)) continue;
+            if (!canStep(level, cx, cz, dx, dz)) continue;
             best.set(nk, next);
             prev.set(nk, ck);
             const d = cheb(nx, nz);
@@ -409,7 +401,7 @@ export function toWaypoints(path: Tile[], level: number): Tile[] {
     if (path.length <= 2) return path;
     const smooth = (i: number): number => {
         for (let j = path.length - 1; j > i + 1; j--) {
-            if (rsmod.hasLineOfWalk(level, path[i]!.x, path[i]!.z, path[j]!.x, path[j]!.z, 1, 1, 1, 1, 0)) {
+            if (collision().hasLineOfWalk(level, path[i]!.x, path[i]!.z, path[j]!.x, path[j]!.z)) {
                 return j;
             }
         }
@@ -439,14 +431,14 @@ export function findRoute(from: Tile, to: Tile, options: RouteOptions = {}): Rou
         // rsmod has no raw flag getter, so the value is rebuilt by testing every bit — 22 calls per
         // tile, and it lets the tile be restored exactly instead of left open for every later query.
         for (const [tx, tz] of options.openTiles) {
-            opened.push([tx, tz, readFlags(tx, tz, from.level)]);
-            rsmod.__set(tx, tz, from.level, 0);
+            opened.push([tx, tz, collision().readFlags(from.level, tx, tz)]);
+            collision().writeFlags(from.level, tx, tz, 0);
         }
     }
     try {
         return findRouteInner(from, to, options);
     } finally {
-        for (const [tx, tz, flags] of opened) rsmod.__set(tx, tz, from.level, flags);
+        for (const [tx, tz, flags] of opened) collision().writeFlags(from.level, tx, tz, flags);
     }
 }
 

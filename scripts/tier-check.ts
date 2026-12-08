@@ -28,13 +28,15 @@ const ROOT = join(import.meta.dir, '..');
 const PRIVILEGED: Array<{ id: string; why: string }> = [
     { id: 'scripts/world-index.ts', why: 'reads server/content/** (loc/NPC/obj placements, configs)' },
     { id: 'scripts/lib/hostiles.ts', why: 'reads world-index (NPC spawns and hunt ranges)' },
-    { id: 'scripts/lib/route.ts', why: 'routes over sdk/pathfinding, i.e. the engine collision export' },
+    { id: 'scripts/lib/collision-export.ts', why: 'the engine collision export itself (/api/exportCollision)' },
+    // `scripts/lib/route.ts` used to be privileged; it is now provider-agnostic (docs/DIRECTIVE.md),
+    // and the export moved behind `collision-export.ts`, which this list flags.
     { id: 'sdk/pathfinding.ts', why: 'loads sdk/collision-data.json, exported by this engine' },
     { id: 'sdk/collision-data.json', why: 'this server\'s collision export' },
 ];
 
-/** The harness: every program imports it, so it is reported once and not expanded. */
-const HARNESS = 'sdk/runner.ts';
+/** The harness and the SDK surface: every program imports them, so they are boundaries, not leaks. */
+const BOUNDARIES = new Set(['sdk/runner.ts', 'sdk/index.ts', 'sdk/actions.ts']);
 
 type Program = {
     file: string;
@@ -61,10 +63,26 @@ function resolveSpecifier(from: string, spec: string): string | null {
 function importsOf(file: string): string[] {
     const text = readFileSync(file, 'utf8');
     const specs: string[] = [];
-    for (const m of text.matchAll(/(?:^|\n)\s*(?:import|export)[^'"]*?from\s+['"]([^'"]+)['"]/g)) specs.push(m[1]!);
+    for (const m of text.matchAll(/(?:^|\n)\s*(?:import|export)\s+(type\s+)?[^'"]*?from\s+['"]([^'"]+)['"]/g)) {
+        if (m[1]) continue; // `import type` is erased at runtime: a type dependency is not a tier
+        specs.push(m[2]!);
+    }
     for (const m of text.matchAll(/(?:^|\n)\s*import\s+['"]([^'"]+)['"]/g)) specs.push(m[1]!);
     for (const m of text.matchAll(/require\(\s*['"]([^'"]+)['"]\s*\)/g)) specs.push(m[1]!);
     return specs;
+}
+
+/**
+ * SDK methods that route on the engine export. The SDK module itself is a boundary (every program
+ * imports it), so these calls are what actually makes a program T1 — grep for them by name.
+ */
+const T1_SDK_CALLS = [/\bsdk\.findPath\(/g, /\bsdk\.findRoute\(/g, /\bsdk\.getCollision\(/g];
+
+function t1SdkCalls(file: string): string[] {
+    const text = stripComments(readFileSync(file, 'utf8'));
+    const hits: string[] = [];
+    for (const re of T1_SDK_CALLS) for (const m of text.matchAll(re)) hits.push(m[0].replace(/[\s(]/g, ''));
+    return [...new Set(hits)];
 }
 
 /** Remove comments without touching string contents, so doc examples are not read as code. */
@@ -127,8 +145,9 @@ function check(entry: string): Program {
         if (priv && id !== rel(resolve(entry))) reasons.add(`${priv.id} — ${priv.why}`);
 
         for (const c of cheatsOf(file)) cheats.add(`${c}  (${id})`);
+        for (const c of t1SdkCalls(file)) cheats.add(`${c}()  (${id}) — routes on the engine export`);
 
-        if (id === HARNESS) {
+        if (BOUNDARIES.has(id)) {
             usesHarness = true;
             continue; // boundary: see the header
         }

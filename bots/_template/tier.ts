@@ -82,3 +82,30 @@ export function guardSdk<T extends object>(sdk: T): T {
 export function tierBanner(): string {
     return `[tier] ${TIER.toUpperCase()}` + (isT1() ? ' (lab: staff + server files allowed)' : ' (portable: no staff, no server files, no exported collision)');
 }
+
+/**
+ * Install the routing map this tier is allowed to use (T2 epic #43).
+ *
+ * T1 gets the engine export (exact, fast, this-server-only). T2/T3 build the client's map from the
+ * public cache — `near` should be wherever the bot is, because a client only has collision for the
+ * area it has loaded. The imports are dynamic on purpose: `tier.ts` is policy, and a static import of
+ * the export would claim every program that asks "which map?" is itself T1.
+ */
+export async function installCollision(opts: {
+    /** `http://host:port` the client would fetch from. T2/T3 only. */
+    origin?: string;
+    /** Tile the client map should cover. T2/T3 only. Defaults to the player's tile. */
+    near?: { x: number; z: number };
+    versionlistCrc?: number;
+} = {}): Promise<{ id: string; tier: string }> {
+    const route = (await import('../../scripts/lib/route' as string)) as any;
+    if (TIER === 't1') {
+        await route.selectExportCollision();
+        return { id: 'export', tier: 't1' };
+    }
+    const { useClientCollision } = (await import('../../scripts/lib/collision-client' as string)) as any;
+    if (!opts.origin) throw new Error(`[tier] ${TIER.toUpperCase()} needs an origin (the server the client fetches from)`);
+    if (!opts.near) throw new Error(`[tier] ${TIER.toUpperCase()} needs the tile the client map should cover`);
+    const provider = await useClientCollision({ origin: opts.origin, near: opts.near, versionlistCrc: opts.versionlistCrc, quiet: true });
+    return { id: provider.id, tier: provider.tier };
+}

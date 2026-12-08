@@ -131,6 +131,20 @@ curl -s http://10.89.97.10:8888/api/exportCollision -o /tmp/collision-local.json
 Last verified 2026-11-30: the community snapshot and the local world's export agree on every tile
 except six on level 3, so a routing conclusion holds for both worlds.
 
+## The seam: one router, two maps (2026-12-05)
+
+Everything above describes the **T1** map. The router itself no longer depends on it: `walkable`,
+`canStep`, `findRoute`, `neighbours` and `operableTiles` ask a `CollisionProvider`
+(`scripts/lib/collision-provider.ts`), and a run installs whichever map its tier allows —
+`selectExportCollision()` (T1, rsmod over `sdk/collision-data.json`) or `useClientCollision({ origin,
+near })` (T2, `LocIndex` + the browser's `CollisionMap`). There is deliberately no default: routing
+without an installed provider throws with the fix in the message, so a result always knows which map
+it came from.
+
+`scripts/test/collision-provider.test.ts` pins the parts that matter: the same Lumbridge and Waterfall
+facts through either provider (the pocket has no steppable neighbour on both maps), and that a T2
+provider says *unknown* — never "yes" — outside the 104x104 area it has loaded.
+
 ## Tests
 
 `bun test scripts/test/route.test.ts` — the wall-flag distinction, approach resolution, a real

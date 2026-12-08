@@ -75,13 +75,29 @@ Kept, unchanged, and load-bearing:
 | dialog text + options, chat | packets → `lite/` state | plugin / widget dump | **already T2** |
 | quest journal (`questState`) | quest-tab interface | same widget tree | **already T2** |
 | position, plane, nearby NPCs/locs | packets + scene | scene/plugin | **already T2** |
-| **collision map** | `/api/exportCollision` (T1) | cache-derived (RuneLite does this) | **gap: needs a cache path** |
+| **collision map** | `/api/exportCollision` (T1) — or the client's own build | cache-derived (RuneLite does this) | **done as a seam**: `scripts/lib/collision-provider.ts` (see §4 note) |
 | **world index (loc/NPC coords)** | `server/content/**` (T1) | cache map dump + observation memory | **gap: same cache path** |
 | quest varps (`::getvar`) | staff cheat (T1) | not available | **drop; journal-only** |
 | tick rhythm | gateway, no GUI latency | ~600 ms GUI, input queue | **gap: pacing** |
 
-So the portability work is smaller than it looks: five of eight capabilities are already
-packet-derived. The two real gaps are **one shared artifact (a cache-derived map)** and **pacing**.
+So the portability work is smaller than it looks: six of eight capabilities are now packet- or
+cache-derived. The two real gaps are **one shared artifact (a cache-derived world index)** and
+**pacing**.
+
+**The collision seam (2026-12-05).** `scripts/lib/route.ts` no longer knows where its map comes from.
+It asks a `CollisionProvider` (`scripts/lib/collision-provider.ts`) for four things — may I stand
+here, may I step this way, is the line of walk clear, and the opaque flag word `openTiles` saves and
+restores — and there are two implementations: `collision-export.ts` (T1, rsmod over this engine's
+export) and `collision-client.ts` (T2, `LocIndex` + the browser's `CollisionMap`, built from the same
+`/versionlist<CRC>` + `/ondemand.zip` a client downloads, with a hook for the loc-mutation overlay the
+server sends). Two invariants came out of it:
+
+- **No default provider.** A run installs one (`selectExportCollision()` or `useClientCollision()`),
+  and `walkable`/`canStep` throw with the fix if it did not. "Which map produced this result" is a
+  fact about the program, not about what happened to be imported.
+- **The client map is live, not shipped.** A static rebuild of the cache differs from what a running
+  client sees, because the server also sends loc mutations (`loc_add`/`loc_del`/`loc_change`). The
+  provider takes that overlay; the measurement and the adjudication are in `docs/ROUTING.md`.
 
 ## 5. Consequences, stated up front
 

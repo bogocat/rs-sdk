@@ -25,7 +25,7 @@
 //               --frontier: it lists the locs with movement ops standing on the seam, which is
 //               how a non-walking entrance (squeeze-through, ladder, telejump) shows up.
 
-import { findRoute, reachableRegion, canStep, walkable, ensureCollision, type Tile } from './lib/route';
+import { findRoute, reachableRegion, canStep, walkable, selectExportCollision, type Tile } from './lib/route';
 import { avoidTiles, hostilesNear, describe } from './lib/hostiles';
 import { findPlaced, type Placed } from './world-index';
 
@@ -123,7 +123,7 @@ if (hostilesRadius > 0) {
     process.exit(0);
 }
 
-ensureCollision();
+await selectExportCollision();
 const avoid = avoidPadding === null ? undefined : avoidTiles(from, radius, {
     padding: avoidPadding,
     level,
