@@ -109,3 +109,19 @@ export async function installCollision(opts: {
     const provider = await useClientCollision({ origin: opts.origin, near: opts.near, versionlistCrc: opts.versionlistCrc, quiet: true });
     return { id: provider.id, tier: provider.tier };
 }
+
+/**
+ * Send a staff command, guarded.
+ *
+ * The `::` prefix is built here and nowhere else in `bots/`, so `scripts/tier-check.ts` can keep
+ * treating a `::` literal as "this program ships a staff command" — a file that merely *calls* this
+ * one is not claiming a resolution step, it is asking for a lab tool that will throw at T2.
+ */
+export async function staffCommand(
+    sdk: { say(text: string): Promise<unknown> },
+    command: string,
+    args?: string
+): Promise<unknown> {
+    requireT1(`the staff command ::${command}`);
+    return sdk.say(`::${command}${args ? ` ${args}` : ''}`);
+}

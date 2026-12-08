@@ -34,7 +34,7 @@ declare const process: { env: Record<string, string | undefined> };
 import { runScript } from '../../sdk/runner';
 import { findPlaced } from '../../scripts/world-index';
 import { findRoute, operableTiles } from '../../scripts/lib/route';
-import { requireT1 } from './tier';
+import { requireT1, staffCommand } from './tier';
 import {
     changeFloor,
     clickDialogText,
@@ -223,7 +223,7 @@ await runScript(async ({ bot, sdk }) => {
         if (process.env.ALLOW_TELEPORT !== '1') return false;
         requireT1('the ::tele unstick');
         const coord = `${level},${Math.floor(x / 64)},${Math.floor(z / 64)},${x % 64},${z % 64}`;
-        await sdk.say('::tele ' + coord).catch(() => null);
+        await staffCommand(sdk, 'tele', coord).catch(() => null);
         await sdk.waitForTicks(4).catch(() => null);
         const at = pos(sdk);
         const ok = at.x === x && at.z === z;

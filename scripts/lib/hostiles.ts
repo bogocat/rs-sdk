@@ -47,9 +47,18 @@ export type HostileSpawn = {
  * Every NPC spawn whose config says it initiates combat with players: a hunt behaviour that targets
  * players via an attack op, and `op2=Attack` to carry it out.
  */
+let warnedNoHuntmode = false;
+
 export function hostileSpawns(opts: { strict?: boolean } = {}): HostileSpawn[] {
     const rows = loadWorldIndex();
     const out: HostileSpawn[] = [];
+    // The danger field is server config: `huntmode`/`huntrange` are not in the client cache, so the
+    // cache-derived index (T2) has no rows that can be hostile. Say so once instead of silently
+    // returning an empty danger field — an empty field means "walk straight at it".
+    if (!warnedNoHuntmode && rows.length > 0 && rows.every(r => r.type !== 'npc')) {
+        warnedNoHuntmode = true;
+        console.warn('[hostiles] the installed world index has no NPC rows (client cache has no spawn table) — the danger field is empty; T2 routing will not avoid hostiles');
+    }
     for (const r of rows) {
         if (r.type !== 'npc') continue;
         if (!r.huntmode) continue;

@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs';
 import { dirname, join } from 'path';
 import { findRoute, operableTiles, type Tile } from '../../scripts/lib/route';
 import { eatUp } from './survival';
-import { avoidTiles } from '../../scripts/lib/hostiles';
+import { staffCommand } from './tier';
 
 // Quest runner library (docs/HERO-QUESTS.md step 1).
 //
@@ -586,12 +586,25 @@ export async function walkRoute(
     // margin, with the start and the goal kept open (a dungeon landing is usually inside a spawn's
     // sight radius, which would otherwise seal the bot in).
     const wantAvoid = opts.avoidHostiles ?? process.env.ROUTE_AVOID !== '0';
+    // The danger field is built from NPC `huntmode`, which exists only in server content — so on a
+    // portable run there is no field to build and the walk proceeds without avoidance rather than
+    // borrowing T1 data. Loaded lazily so that importing this library does not make every quest T1.
     const avoid = wantAvoid
-        ? avoidTiles(
-              { x: Math.round((at.x + to.x) / 2), z: Math.round((at.z + to.z) / 2) },
-              Math.max(Math.abs(at.x - to.x), Math.abs(at.z - to.z)) / 2 + 120,
-              { level, keepOpen: [{ ...at, r: 1 }, { ...to, r: 2 }] },
-          )
+        ? await (async () => {
+              const [{ avoidTiles }, tier] = await Promise.all([
+                  import('../../scripts/lib/hostiles'),
+                  import('./tier'),
+              ]);
+              if (tier.isPortable()) {
+                  console.log('[walkRoute] no danger field at T2 (huntmode is server config); walking direct');
+                  return undefined;
+              }
+              return avoidTiles(
+                  { x: Math.round((at.x + to.x) / 2), z: Math.round((at.z + to.z) / 2) },
+                  Math.max(Math.abs(at.x - to.x), Math.abs(at.z - to.z)) / 2 + 120,
+                  { level, keepOpen: [{ ...at, r: 1 }, { ...to, r: 2 }] },
+              );
+          })()
         : undefined;
 
     for (let leg = 0; leg < maxLegs; leg++) {
@@ -805,7 +818,7 @@ export async function changeFloor(
             requireT1('the ::tele staircase unstick');
             const f = opts.fallback;
             const coord = `${f.level},${Math.floor(f.x / 64)},${Math.floor(f.z / 64)},${f.x % 64},${f.z % 64}`;
-            await sdk.say('::tele ' + coord).catch(() => null);
+            await staffCommand(sdk, 'tele', coord).catch(() => null);
             await sdk.waitForTicks(4).catch(() => null);
             console.log(`[changeFloor] tele ${coord} -> L${here(sdk).level}`);
         }

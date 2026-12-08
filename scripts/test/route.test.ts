@@ -15,9 +15,11 @@ import { approachCandidates, canStep, findRoute, operableApproach, operableTiles
 import { avoidTiles, hostilesNear, hostileSpawns } from '../lib/hostiles';
 import { selectExportCollision } from '../lib/route';
 
-// The router is provider-agnostic (docs/DIRECTIVE.md): these tests assert the T1 map's behaviour, so
-// they install it explicitly rather than relying on an import side effect.
+// The router and the world index are provider-agnostic (docs/DIRECTIVE.md): these tests assert the
+// T1 map's behaviour, so they install both explicitly rather than relying on an import side effect.
 await selectExportCollision();
+const { useContentWorldIndex } = await import('../world-index');
+await useContentWorldIndex();
 
 const LUMBRIDGE = { x: 3222, z: 3218, level: 0 };
 

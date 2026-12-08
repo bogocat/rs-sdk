@@ -70,25 +70,42 @@ describe('tier-check (static): the leak is an import, so the check reads imports
         const probe = run('bots/_template/probe.ts');
         expect(probe.tier).toBe('t2');
 
-        // `waterfall.ts` places things by the content-derived index.
+        // `waterfall.ts` used to be T1 through `world-index.ts` and `hostiles.ts`; the two seams
+        // (collision, world index) plus the lazy danger field took both out of its import graph.
         const waterfall = run('bots/_template/waterfall.ts');
-        expect(waterfall.tier).toBe('t1');
-        expect(waterfall.reasons.join('\n')).toMatch(/world-index/);
-        // …but not for the router's sake any more: the collision seam (docs/DIRECTIVE.md) took
-        // `scripts/lib/route.ts` off the privileged list, and the export moved behind its own module.
-        expect(waterfall.reasons.join('\n')).not.toMatch(/lib\/route|collision-data|pathfinding/);
+        expect(waterfall.reasons).toEqual([]);
+        // A lab instrument still reads as T1, which is how the check stays falsifiable.
+        const instrument = run('bots/_template/ledge_probe.ts');
+        expect(instrument.tier).toBe('t1');
     }, 30_000);
 
-    test('quest programs are T1 today, and only for the world index — that is the remaining backlog', async () => {
+    test('quest programs are T2 by import graph, and the four T1 programs are lab instruments', async () => {
         const { execFileSync } = await import('child_process');
         const out = JSON.parse(execFileSync('bun', ['scripts/tier-check.ts', '--json'], { cwd: ROOT, encoding: 'utf8' }));
         const quests = out.programs.filter((p: any) => /quest_/.test(p.file));
         expect(quests.length).toBeGreaterThan(0);
-        for (const q of quests) expect(q.tier).toBe('t1');
+        // The router seam and the world-index seam took `server/content/**` and the collision export
+        // out of the quest programs' import graphs; the danger field is now loaded lazily and skipped
+        // at T2 (documented in quest-lib.walkRoute).
+        for (const q of quests) expect(q.tier).toBe('t2');
 
-        const why = new Set<string>();
-        for (const q of quests) for (const r of q.reasons) why.add(r.split(' — ')[0]!);
-        // Exactly two modules, and they are the same one twice: `hostiles.ts` reads `world-index.ts`.
-        expect([...why].sort()).toEqual(['scripts/lib/hostiles.ts', 'scripts/world-index.ts']);
+        // Whatever is still T1 should be a lab instrument: a staff command, or the danger field.
+        const t1 = out.programs.filter((p: any) => p.tier === 't1');
+        expect(t1.map((p: any) => p.file.split('/').pop()).sort()).toEqual([
+            'getvar_probe.ts',
+            'ledge_probe.ts',
+            'prayertest.ts',
+            'urhney_probe.ts',
+        ]);
+    }, 30_000);
+
+    test('waterfall.ts is T2 now too: nothing in it touches server content', async () => {
+        const { execFileSync } = await import('child_process');
+        const wf = JSON.parse(
+            execFileSync('bun', ['scripts/tier-check.ts', '--json', 'bots/_template/waterfall.ts'], { cwd: ROOT, encoding: 'utf8' })
+        ).programs[0];
+        // It used to be T1 through world-index + hostiles; both are provider- or lazily-loaded now.
+        expect(wf.tier).toBe('t2');
+        expect(wf.reasons).toEqual([]);
     }, 30_000);
 });

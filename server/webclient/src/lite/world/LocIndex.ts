@@ -78,6 +78,34 @@ export class LocIndex {
     }
 
     /**
+     * Every static placement in one loc layer, as `[level, x, z, locId, shape, angle]`.
+     *
+     * The index is a set of sorted key/value arrays (8 bytes per loc, shared by every bot in the
+     * process), which is right for lookups and useless for enumeration — a *world index* needs the
+     * other direction, e.g. "every staircase within 40 tiles". This is that direction: decode the
+     * packed keys back to coordinates. Config data (name, ops, width) is not here; it lives in the
+     * cache's config archive, which `LocType`/`NpcType` already decode.
+     */
+    *entries(layer: LocLayer): Generator<[number, number, number, number, number, number]> {
+        const data = this.layers[layer];
+        if (!data) {
+            return;
+        }
+        for (let i = 0; i < data.keys.length; i++) {
+            const key = data.keys[i]!;
+            const value = data.values[i]!;
+            if (value === 0) {
+                continue;
+            }
+            // key = level<<28 | x<<14 | z, all unsigned fields packed into an int32.
+            const level = (key >>> 28) & 0x3;
+            const x = (key >>> 14) & 0x3fff;
+            const z = key & 0x3fff;
+            yield [level, x, z, valueLocId(value), valueShape(value), valueAngle(value)];
+        }
+    }
+
+    /**
      * Value at a world coordinate for one layer, or 0 if empty.
      * Returns the packed (locId, shape, angle) triple - see valueLocId etc.
      */

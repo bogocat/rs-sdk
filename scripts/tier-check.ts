@@ -26,14 +26,17 @@ const ROOT = join(import.meta.dir, '..');
 
 /** Modules whose *knowledge* comes from this server rather than from a client. */
 const PRIVILEGED: Array<{ id: string; why: string }> = [
-    { id: 'scripts/world-index.ts', why: 'reads server/content/** (loc/NPC/obj placements, configs)' },
-    { id: 'scripts/lib/hostiles.ts', why: 'reads world-index (NPC spawns and hunt ranges)' },
+    { id: 'scripts/lib/world-index-content.ts', why: 'reads server/content/** (loc/NPC/obj placements, configs)' },
+    { id: 'scripts/lib/hostiles.ts', why: 'needs NPC huntmode/huntrange, which exist only in server content' },
     { id: 'scripts/lib/collision-export.ts', why: 'the engine collision export itself (/api/exportCollision)' },
     // `scripts/lib/route.ts` used to be privileged; it is now provider-agnostic (docs/DIRECTIVE.md),
     // and the export moved behind `collision-export.ts`, which this list flags.
     { id: 'sdk/pathfinding.ts', why: 'loads sdk/collision-data.json, exported by this engine' },
     { id: 'sdk/collision-data.json', why: 'this server\'s collision export' },
 ];
+
+/** Files allowed to contain `::`: the guard builds commands, `cheat.ts` is the lab's own wrapper. */
+const CHEAT_ALLOWED = new Set(['bots/_template/tier.ts', 'bots/_template/cheat.ts']);
 
 /** The harness and the SDK surface: every program imports them, so they are boundaries, not leaks. */
 const BOUNDARIES = new Set(['sdk/runner.ts', 'sdk/index.ts', 'sdk/actions.ts']);
@@ -144,7 +147,7 @@ function check(entry: string): Program {
         const priv = PRIVILEGED.find(p => p.id === id);
         if (priv && id !== rel(resolve(entry))) reasons.add(`${priv.id} — ${priv.why}`);
 
-        for (const c of cheatsOf(file)) cheats.add(`${c}  (${id})`);
+        if (!CHEAT_ALLOWED.has(id)) for (const c of cheatsOf(file)) cheats.add(`${c}  (${id})`);
         for (const c of t1SdkCalls(file)) cheats.add(`${c}()  (${id}) — routes on the engine export`);
 
         if (BOUNDARIES.has(id)) {

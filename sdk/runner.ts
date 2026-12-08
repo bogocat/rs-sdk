@@ -315,9 +315,13 @@ export async function runScript(
         // The router no longer installs a map implicitly (it asks a CollisionProvider), so the lab
         // default is installed here — once, in the harness, exactly where `initPathfinding` already
         // lived. A T2/T3 run must install the client map itself (`tier.installCollision()`), because
-        // it needs the origin and the area to cover.
+        // it needs the origin and the area to cover. The world index works the same way: content-derived
+        // here for lab runs, cache-derived via `tier.installWorldIndex()` for a portable one.
         const route = (await import('../scripts/lib/route' as string)) as any;
         await route.selectExportCollision();
+        // Same for the world index: the query API no longer has a default source either.
+        const worldIndex = (await import('../scripts/world-index' as string)) as any;
+        await worldIndex.useContentWorldIndex();
     }
 
     // Get bot/sdk either from connection or by connecting
