@@ -311,6 +311,13 @@ export async function runScript(
     const tier = (process.env.RS_TIER ?? '').toLowerCase();
     if (tier === 't2' || tier === 't3') {
         console.log(`[tier] ${tier.toUpperCase()} — no staff commands, no server content files, no exported collision`);
+    } else {
+        // The router no longer installs a map implicitly (it asks a CollisionProvider), so the lab
+        // default is installed here — once, in the harness, exactly where `initPathfinding` already
+        // lived. A T2/T3 run must install the client map itself (`tier.installCollision()`), because
+        // it needs the origin and the area to cover.
+        const route = (await import('../scripts/lib/route' as string)) as any;
+        await route.selectExportCollision();
     }
 
     // Get bot/sdk either from connection or by connecting
