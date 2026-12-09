@@ -46,16 +46,30 @@ export type ClientCollisionOptions = {
     cacheDir?: string;
     /** Loc mutations the server has sent: `overlayKey(layer, level, x, z) -> value`, as SceneLite holds them. */
     overlay?: ReadonlyMap<number, number>;
-    /** Tile the build area should contain (usually the player). The `level` field is ignored. */
+    /** Tile the build areas should cover (usually the player). The `level` field is ignored. */
     near: { x: number; z: number };
+    /**
+     * How many tiles of map to cover, centred on `near` (default: one build area, 104).
+     *
+     * A real client only ever holds the 104x104 area it has loaded, and rebuilds when it crosses a
+     * boundary. A *program* usually needs to plan further than that, so this tiles several build
+     * areas and answers from whichever covers the tile. Anything outside is still "unknown" — that is
+     * the honest limit, and it is why the default is one area: a portable agent should ask for what it
+     * can actually see.
+     */
+    span?: number;
     quiet?: boolean;
 };
 
-type Built = {
+type Area = {
     maps: ClientMap[];
-    size: number;
     baseX: number;
     baseZ: number;
+};
+
+type Built = {
+    areas: Area[];
+    size: number;
     CollisionMap: { index(x: number, z: number): number };
     CF: CollisionFlag;
 };
@@ -85,12 +99,24 @@ async function build(opts: ClientCollisionOptions): Promise<Built> {
     const index = await locs.LocIndex.load({ origin: opts.origin, cacheDir, versionlistCrc: crc, quiet: opts.quiet ?? true });
 
     const size: number = collisionModule.BuildArea.SIZE;
-    const baseX = opts.near.x - (size >> 1);
-    const baseZ = opts.near.z - (size >> 1);
-    const maps: ClientMap[] = [null, null, null, null] as unknown as ClientMap[];
-    builder.buildCollision(index, baseX, baseZ, maps, opts.overlay);
+    const span = Math.max(size, opts.span ?? size);
+    const areasWide = Math.max(1, Math.ceil(span / size));
+    const half = areasWide >> 1;
+    const originX = opts.near.x - (size >> 1) - half * size;
+    const originZ = opts.near.z - (size >> 1) - half * size;
 
-    return { maps, size, baseX, baseZ, CollisionMap: collisionModule.default, CF: flagsModule.CollisionFlag as CollisionFlag };
+    const areas: Area[] = [];
+    for (let ax = 0; ax < areasWide; ax++) {
+        for (let az = 0; az < areasWide; az++) {
+            const baseX = originX + ax * size;
+            const baseZ = originZ + az * size;
+            const maps: ClientMap[] = [null, null, null, null] as unknown as ClientMap[];
+            builder.buildCollision(index, baseX, baseZ, maps, opts.overlay);
+            areas.push({ maps, baseX, baseZ });
+        }
+    }
+
+    return { areas, size, CollisionMap: collisionModule.default, CF: flagsModule.CollisionFlag as CollisionFlag };
 }
 
 export class ClientCollisionProvider implements CollisionProvider {
@@ -103,33 +129,51 @@ export class ClientCollisionProvider implements CollisionProvider {
         return new ClientCollisionProvider(await build(opts));
     }
 
-    /** Where this provider's answers stop being real (the client's loaded area). */
+    /** The build area containing a tile, with the tile's coordinates inside it. */
+    private locate(x: number, z: number): { area: Area; sx: number; sz: number } | null {
+        const size = this.built.size;
+        for (const area of this.built.areas) {
+            const sx = x - area.baseX;
+            const sz = z - area.baseZ;
+            // The outer ring of a client's build area is _BOUNDS: skip it, so a tile on an area seam
+            // is answered by the neighbouring area instead of reading as blocked.
+            if (sx > 0 && sz > 0 && sx < size - 1 && sz < size - 1) return { area, sx, sz };
+        }
+        return null;
+    }
+
+    /** The rectangle this provider can answer about. */
     get bounds(): { x0: number; z0: number; x1: number; z1: number } {
-        const clip = 1; // the client's outer ring is _BOUNDS
+        const size = this.built.size;
+        const xs = this.built.areas.map(a => a.baseX);
+        const zs = this.built.areas.map(a => a.baseZ);
         return {
-            x0: this.built.baseX + clip,
-            z0: this.built.baseZ + clip,
-            x1: this.built.baseX + this.built.size - 1 - clip,
-            z1: this.built.baseZ + this.built.size - 1 - clip,
+            x0: Math.min(...xs) + 1,
+            z0: Math.min(...zs) + 1,
+            x1: Math.max(...xs) + size - 2,
+            z1: Math.max(...zs) + size - 2,
         };
     }
 
     /** True when this provider can answer about the tile at all. */
     covers(level: number, x: number, z: number): boolean {
-        const map = this.built.maps[level];
-        if (!map) return false;
-        const sx = x - this.built.baseX;
-        const sz = z - this.built.baseZ;
-        return sx > 0 && sz > 0 && sx < this.built.size - 1 && sz < this.built.size - 1;
+        if (!this.locate(x, z)) return false;
+        return !!this.built.areas.some(a => a.maps[level] && this.locateIn(a, x, z));
+    }
+
+    private locateIn(area: Area, x: number, z: number): boolean {
+        const size = this.built.size;
+        const sx = x - area.baseX;
+        const sz = z - area.baseZ;
+        return sx > 0 && sz > 0 && sx < size - 1 && sz < size - 1;
     }
 
     private flags(level: number, x: number, z: number): number | null {
-        const map = this.built.maps[level];
+        const found = this.locate(x, z);
+        if (!found) return null;
+        const map = found.area.maps[level];
         if (!map) return null;
-        const sx = x - this.built.baseX;
-        const sz = z - this.built.baseZ;
-        if (sx <= 0 || sz <= 0 || sx >= this.built.size - 1 || sz >= this.built.size - 1) return null;
-        return map.flags[this.built.CollisionMap.index(sx, sz)]!;
+        return map.flags[this.built.CollisionMap.index(found.sx, found.sz)]!;
     }
 
     walkable(level: number, x: number, z: number): boolean {
@@ -162,12 +206,11 @@ export class ClientCollisionProvider implements CollisionProvider {
     }
 
     writeFlags(level: number, x: number, z: number, flags: number): void {
-        const map = this.built.maps[level];
+        const found = this.locate(x, z);
+        if (!found) return;
+        const map = found.area.maps[level];
         if (!map) return;
-        const sx = x - this.built.baseX;
-        const sz = z - this.built.baseZ;
-        if (sx <= 0 || sz <= 0 || sx >= this.built.size - 1 || sz >= this.built.size - 1) return;
-        map.flags[this.built.CollisionMap.index(sx, sz)] = flags;
+        map.flags[this.built.CollisionMap.index(found.sx, found.sz)] = flags;
     }
 }
 

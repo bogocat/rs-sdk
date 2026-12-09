@@ -309,7 +309,8 @@ export async function runScript(
     // assumption is made (bots/_template/tier.ts `requireT1`), not here: this line is the record,
     // not the enforcement.
     const tier = (process.env.RS_TIER ?? '').toLowerCase();
-    if (tier === 't2' || tier === 't3') {
+    const portable = tier === 't2' || tier === 't3';
+    if (portable) {
         console.log(`[tier] ${tier.toUpperCase()} — no staff commands, no server content files, no exported collision`);
     } else {
         // The router no longer installs a map implicitly (it asks a CollisionProvider), so the lab
@@ -366,6 +367,42 @@ export async function runScript(
                 finalState: null
             };
         }
+    }
+
+    // A portable run installs the map and the index a *client* would have, from the game server it is
+    // playing on. This is the one place that can do it: the client providers need an origin and the
+    // tile to build around, and the harness is what knows both. T1 runs never reach here — their
+    // providers were installed above, before connecting.
+    if (portable) {
+        const server = process.env.SERVER ?? '';
+        const origin = process.env.GAME_ORIGIN ?? (server ? `${server.startsWith('localhost') || server.startsWith('127.') ? 'http' : 'https'}://${server}` : '');
+        const player = sdk.getState()?.player;
+        if (!origin || !player) {
+            throw new Error(
+                `[tier] ${tier.toUpperCase()} needs GAME_ORIGIN (or SERVER) and a player position to build the client map; ` +
+                    `got origin=${JSON.stringify(origin)} player=${player ? `${player.worldX},${player.worldZ}` : 'null'}`
+            );
+        }
+        const span = Number(process.env.T2_SPAN ?? 312);
+        const [collisionClient, worldIndex, tierModule] = await Promise.all([
+            import('../scripts/lib/collision-client' as string),
+            import('../scripts/world-index' as string),
+            import('../bots/_template/tier' as string),
+        ]);
+        const provider = await collisionClient.useClientCollision({
+            origin,
+            near: { x: player.worldX, z: player.worldZ },
+            span,
+            quiet: true,
+        });
+        const worldIndexClient = await import('../scripts/lib/world-index-client' as string);
+        const index = await worldIndexClient.useClientWorldIndex({ origin, quiet: true });
+        void worldIndex;
+        void tierModule;
+        console.log(
+            `[tier] ${tier.toUpperCase()} map: ${provider.id} around (${player.worldX},${player.worldZ}) span ${span} ` +
+                `bounds ${JSON.stringify(provider.bounds)}; index: ${index.id} (${index.rows.length} rows)`
+        );
     }
 
     // Create script context. RS_TRACE/RS_STATUS opt into the observation layer

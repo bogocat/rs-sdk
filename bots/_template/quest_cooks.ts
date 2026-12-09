@@ -104,17 +104,21 @@ await runScript(async ({ bot, sdk }) => {
     // version of this script wrongly blocked the quest after grepping an older config).
     if (countItem(sdk, /^bucket of milk$/i) === 0) {
         if (!hasItemCarried(sdk, /^bucket$/i)) {
-            // Map-spawned bucket at the chicken farm (3225,3294), next to the egg spawns.
-            const bucketRow = placed('obj', /^bucket_empty$/, { x: 3229, z: 3299 }, { level: 0 });
-            await goTo(bot, sdk, bucketRow, 1);
-            if (!(await pickUp(bot, sdk, /^bucket$/i))) throw new Error(`no bucket: index has one at (${bucketRow.x},${bucketRow.z}) but pickup failed (it may have been taken; it respawns)`);
+            // Chicken farm: buckets and eggs spawn on the ground here. A client's cache has no
+            // ground-item table (the server places them), so the *coordinate* is the program's prior
+            // and the *item* is observed: walk to the farm, pick up whatever bucket is lying there.
+            const FARM = { x: 3229, z: 3299, level: 0 };
+            await goTo(bot, sdk, FARM, 3);
+            if (!(await pickUp(bot, sdk, /^bucket$/i))) throw new Error('no bucket on the ground at the chicken farm (3229,3299) — it may have been taken; it respawns');
         }
         // NPC rows are spawn points and cows wander, so: walk to the field from the index,
         // then use whichever cow is live and reachable.
-        const cowRow = placed('npc', /^cow$/, { x: 3255, z: 3280 }, { level: 0 });
-        await goTo(bot, sdk, cowRow, 4);
+        // Cows wander and a client's cache has no NPC spawn table: the field is the prior, the cow
+        // is whatever the client can see.
+        const COW_FIELD = { x: 3255, z: 3280, level: 0 };
+        await goTo(bot, sdk, COW_FIELD, 5);
         const cow = sdk.findNearbyNpc(/^cow$/i, { reachable: true }) ?? sdk.findNearbyNpc(/^cow$/i);
-        if (!cow) throw new Error(`no live cow near the spawn at (${cowRow.x},${cowRow.z})`);
+        if (!cow) throw new Error('no live cow near the field at (3255,3280)');
         const milkOpt = (cow.optionsWithIndex ?? []).find(o => /^milk$/i.test(o.text));
         if (milkOpt) await bot.interactNpc(cow, milkOpt.opIndex).catch(() => null);
         else await useItemOnNpc(bot, sdk, /^bucket$/i, /^cow$/i);
@@ -125,10 +129,10 @@ await runScript(async ({ bot, sdk }) => {
 
     // --- egg: a map-placed ground item at the chicken farm --------------------------
     if (countItem(sdk, /^egg$/i) === 0) {
-        const eggRow = placed('obj', /^egg$/, { x: 3229, z: 3299 }, { level: 0 });
-        await goTo(bot, sdk, eggRow, 1);
-        if (!(await pickUp(bot, sdk, /^egg$/i))) throw new Error(`no egg at the index spawn (${eggRow.x},${eggRow.z}); taken by someone - it respawns`);
-        await step(3, `picked up an egg at (${eggRow.x},${eggRow.z})`);
+        const FARM = { x: 3229, z: 3299, level: 0 };
+        await goTo(bot, sdk, FARM, 3);
+        if (!(await pickUp(bot, sdk, /^egg$/i))) throw new Error('no egg on the ground at the chicken farm (3229,3299); taken by someone - it respawns');
+        await step(3, 'picked up an egg at the chicken farm');
     }
 
     // --- stage 3: pot of flour (grain -> hopper L2 -> controls L2 -> flour bin L0) -----
@@ -140,17 +144,22 @@ await runScript(async ({ bot, sdk }) => {
     // L0 bin's Empty (needs an empty pot) turns one %flour into a pot of flour.
     if (countItem(sdk, /^pot of flour$/i) === 0) {
         if (!hasItemCarried(sdk, /^pot$/i)) {
-            // The Lumbridge kitchen has a map-spawned pot next to the Cook.
-            const potRow = placed('obj', /^pot_empty$/, COOK, { level: 0 });
-            await goTo(bot, sdk, potRow, 1);
-            if (!(await pickUp(bot, sdk, /^pot$/i))) throw new Error(`no pot: index has one at (${potRow.x},${potRow.z}) but pickup failed`);
+            // The Lumbridge kitchen has pots on the floor by the Cook — same rule: coordinate is a
+            // prior, the pot is observed.
+            await goTo(bot, sdk, { ...COOK, level: 0 }, 3);
+            if (!(await pickUp(bot, sdk, /^pot$/i))) throw new Error('no pot on the kitchen floor near the Cook');
         }
         const MILL = { x: 3166, z: 3306 };
-        const hopperRow = placed('loc', /^hopper_lumbridge$/, MILL, { level: 2 });
+        // Display names, not debug names. `hopper_lumbridge` / `millbase` are the *debug* names from the
+        // server's `pack/*.pack`, which a client's cache does not carry (docs/DIRECTIVE.md, #43) — the
+        // display names are "Hopper" and "Flour bin", and matching those works on either source.
+        const hopperRow = placed('loc', /^hopper$/i, MILL, { level: 2 });
         const controlsRow = placed('loc', /^hopper controls$/i, MILL, { level: 2, radius: 4 });
-        const binRow = placed('loc', /^millbase$/, MILL, { level: 0, radius: 4 });
+        const binRow = placed('loc', /^flour bin$/i, MILL, { level: 0, radius: 4 });
         const ladder = (level: number) => placed('loc', /^ladder$/i, MILL, { level, radius: 6 });
-        const wheatRow = placed('loc', /^wheat$/, MILL, { level: 0 });
+        // `/^wheat$/` matched only because the *content* index carries the debug name `wheat`; the
+        // client index carries the display name `Wheat` (#43). Always match display names, case-insensitively.
+        const wheatRow = placed('loc', /^wheat$/i, MILL, { level: 0 });
 
         // The quest needs one flour; a bin may already hold some from an earlier run (%flour is
         // a player var), so try the bin first when we are on the ground floor.
