@@ -99,6 +99,26 @@ server sends). Two invariants came out of it:
   client sees, because the server also sends loc mutations (`loc_add`/`loc_del`/`loc_change`). The
   provider takes that overlay; the measurement and the adjudication are in `docs/ROUTING.md`.
 
+## 4b. Measured at T2 (2026-12-09)
+
+- **A quest runs.** `RS_TIER=t2 … quest_cooks.ts` completed Cook's Assistant on w04: journal `complete`,
+  Cooking +7,500 xp, 1 QP, routing on the client-built collision map and placing locs from the
+  client-cache world index. No staff, no `server/content/**`, no `/api/exportCollision`.
+- **Session startup costs ~1.7s more** (T1 2.35/2.41s, T2 4.10/4.20s, `probe.ts` login→logout on this
+  machine): the two cache artifacts, nine 104x104 collision areas (`T2_SPAN`, default 312 tiles) and a
+  91,642-row world index. It is a fixed per-session cost, not a per-action one.
+- **Per-action pacing is unchanged on this server**, because both tiers drive the same lite client at
+  the same tick rate. The 600 ms/GUI claim is a property of a *third-party* client and stays unmeasured
+  until the RuneLite bridge or the T3 spike exists — do not quote it as if it were observed here.
+- **The porting rules the T2 run taught**, in order of how often they bit:
+  1. Ground items and NPCs have no spawn table in a client's cache. Portable programs get the
+     *coordinate* from a prior and the *entity* from observation (walk to the field, milk whatever cow
+     is there).
+  2. Debug names (`hopper_lumbridge`, `shutghostcoffin`) exist only in the server's `pack/*.pack`. Match
+     display names, case-insensitively, or the pattern silently works on T1 and misses on T2.
+  3. A client's collision is the static map **plus** the loc mutations the server sends. A provider
+     built from the cache alone is right about scenery and can be wrong about a gate.
+
 ## 5. Consequences, stated up front
 
 - The QP ladder to Dragon Slayer (32 QP) is slower at T2: no `world-index` coordinates, no staff

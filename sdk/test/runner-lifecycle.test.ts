@@ -38,6 +38,11 @@ async function runChild(mode: string) {
         cmd: [process.execPath, join(import.meta.dir, 'fixtures/runner-lifecycle.ts'), mode],
         env: {
             ...process.env,
+            // These fixtures exercise the *default* lifecycle. A developer or another test file with
+            // RS_TIER set would push the child onto the portable path (which needs an origin and a
+            // player position), so strip it rather than depend on ambient state.
+            RS_TIER: undefined as unknown as string,
+            GAME_ORIGIN: undefined as unknown as string,
             BOT_USERNAME: 'runner-test', PASSWORD: 'test-password', SERVER: 'localhost',
             GATEWAY_URL: `ws://localhost:${server.port}`
         },

@@ -50,6 +50,17 @@ describe('T1 source: the facts the quests are written against', () => {
 const ORIGIN = process.env.GAME_ORIGIN ?? 'http://127.0.0.1:8888';
 const serverUp = await fetch(`${ORIGIN}/crc`).then(r => r.ok).catch(() => false);
 
+// Building the client index is ~1s of cache work; the tests below ask the same question twice, and the
+// rest of the suite is timing-sensitive (800ms disconnect deadlines), so build it once per file.
+let clientRows: Promise<Placed[]> | null = null;
+async function buildOnce(): Promise<Placed[]> {
+    if (!clientRows) {
+        const { buildClientWorldIndex } = await import('../lib/world-index-client');
+        clientRows = buildClientWorldIndex({ origin: ORIGIN, quiet: true });
+    }
+    return clientRows;
+}
+
 describe('T2 source: the same rows, from what a client downloads', () => {
     test.skipIf(!serverUp)('locs agree exactly on id, coords, level, shape, name and ops', async () => {
         await useContentWorldIndex();
@@ -58,8 +69,9 @@ describe('T2 source: the same rows, from what a client downloads', () => {
         for (const r of content) contentRows.set(`${r.id},${r.x},${r.z},${r.level}`, r);
         expect(contentRows.size).toBeGreaterThan(50); // the region is not empty
 
-        const { useClientWorldIndex } = await import('../lib/world-index-client');
-        const client = await useClientWorldIndex({ origin: ORIGIN, quiet: true });
+        const rows = await buildOnce();
+        const { useWorldIndex } = await import('../world-index');
+        const client = useWorldIndex({ id: 'client-cache', tier: 't2', load: () => rows });
         const clientRows = new Map<string, Placed>();
         for (const r of findPlaced({ type: 'loc', near: { x: REGION.x, z: REGION.z }, radius: REGION.radius })) {
             clientRows.set(`${r.id},${r.x},${r.z},${r.level}`, r);
@@ -97,12 +109,11 @@ describe('T2 source: the same rows, from what a client downloads', () => {
             if (dropped.length && dropped.some(o => o !== 'hidden')) sentinelOnly.push(`${key}: ${dropped.join('/')}`);
         }
         expect(sentinelOnly.slice(0, 5)).toEqual([]);
-        expect(client.rows.length).toBeGreaterThan(1000);
+        expect(rows.length).toBeGreaterThan(1000);
     }, 60_000);
 
     test.skipIf(!serverUp)('the client source has no NPC rows, and says so rather than pretending', async () => {
-        const { buildClientWorldIndex } = await import('../lib/world-index-client');
-        const rows = await buildClientWorldIndex({ origin: ORIGIN, quiet: true });
+        const rows = await buildOnce();
         expect(rows.some(r => r.type === 'npc')).toBe(false);
         // Documented consequence: the danger field cannot be built from this source.
         expect(rows.some(r => r.type === 'loc')).toBe(true);

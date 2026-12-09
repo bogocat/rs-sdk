@@ -11,11 +11,23 @@ import { join } from 'path';
 
 const ROOT = join(import.meta.dir, '..', '..');
 
-/** Load the module with a given RS_TIER, since TIER is read at import time. */
+/**
+ * Load the module with a given RS_TIER, since TIER is read at import time.
+ *
+ * The env var is restored in a `finally`: bun runs every test file in one process, so leaving
+ * `RS_TIER=t2` behind makes every later *child process* (e.g. `runner-lifecycle`'s fixtures, which
+ * inherit `process.env`) take the portable path and fail with no origin. Caught the hard way.
+ */
 async function withTier<T>(tier: string, fn: (m: typeof import('../../bots/_template/tier')) => Promise<T>): Promise<T> {
+    const previous = process.env.RS_TIER;
     process.env.RS_TIER = tier;
-    const mod = await import(`../../bots/_template/tier?tier=${tier}`);
-    return fn(mod as typeof import('../../bots/_template/tier'));
+    try {
+        const mod = await import(`../../bots/_template/tier?tier=${tier}`);
+        return await fn(mod as typeof import('../../bots/_template/tier'));
+    } finally {
+        if (previous === undefined) delete process.env.RS_TIER;
+        else process.env.RS_TIER = previous;
+    }
 }
 
 describe('tier guard', () => {
