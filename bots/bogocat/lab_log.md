@@ -1822,3 +1822,32 @@ inside the waterfall: `w19` and `w24` in the pillar room (z 9910/9912) and `w06`
 `STAGE=leave` freed all three — interior door -> ledge -> door-flood -> riverside (2527,3413) — and no
 account is now inside the waterfall or on the ledge. That is the acceptance test for #36, and it cost
 three batch runs instead of three operator teleports.
+
+## 2026-12-09 — the first quest at T2, and what portability actually costs
+
+`RS_TIER=t2 bash scripts/batch.sh w04 quest_cooks.ts` → **Cook's Assistant complete**: journal `complete`,
+Cooking +7,500 xp, 1 QP, routing on a client-built collision map and placing locs from a client-cache
+world index. No staff commands, no `server/content/**`, no `/api/exportCollision`. Epic #43 item 5, and
+the first end-to-end evidence that the two seams (collision, world index) hold under a real program.
+
+It took four attempts, and every failure was a *documented* T2 gap biting in a way the docs could not
+have predicted:
+
+1. `placed('obj', /^bucket_empty$/)` — a client's cache has no ground-item table. The portable pattern
+   is **coordinate from a prior, entity from observation**: walk to the chicken farm, pick up whatever
+   bucket is lying there. Same for the egg, the kitchen pot, and the cow (no NPC spawn table either).
+2. `placed('loc', /^hopper_lumbridge$/)` — debug names live only in the server's `pack/*.pack`. Display
+   names ("Hopper", "Flour bin") work on both sources.
+3. `placed('loc', /^wheat$/)` — matched only because the *content* index happens to carry debug name
+   `wheat`; the client index carries `Wheat`. Case-insensitive display-name patterns, always.
+4. One 104×104 build area is not enough to plan a quest, so the client provider tiles areas (`span`,
+   default 312 tiles). Outside the span it still says "unknown" — the honest limit.
+
+Measured cost: T2 session startup is ~1.7s slower (2.4s vs 4.1s for login→logout), for two cache
+artifacts, nine collision areas and a 91,642-row index. Per-action cost is unchanged here because both
+tiers drive the same lite client at the same tick rate; the 600 ms figure belongs to a third-party
+client and is not something this server can show.
+
+Two test-hygiene bugs found by the same work, both of the "reads as flaky, is actually leaked state"
+kind: a provider registry that test files swapped under each other's five-second BFS runs, and
+`RS_TIER` left set by `withTier()` so later *child processes* took the portable path and exited 1.
