@@ -137,6 +137,14 @@ server sends). Two invariants came out of it:
   danger, and an attack the scene cannot attribute to exactly one candidate is dropped, not guessed.
   `walkRoute` no longer branches on the tier: an empty field means "nothing observed here".
 
+- **T3 works, and it is slow (2026-12-12, #43 item 6).** `scripts/vision-spike.ts` drives the rendered
+  client from screenshots and a mouse only — its own Chromium over CDP, no SDK state, no game files.
+  Measured on `rsntest01`: **20/20 minimap walks** produced a visible scene change (median 313 ms to
+  respond), **12.5 settled moves/min**, 61% of clicks accepted; **5/6 scenery clicks** produced a chat
+  response. The limit that matters: the agent cannot tell walkable ground from water at minimap scale,
+  so ~40% of its clicks are refused silently and have to be retried. Numbers, method and the three
+  measurements that were wrong first: `docs/T3-SPIKE.md`.
+
   `scripts/tier-check.ts` now fails a program on rules 1 and 2 statically
   (`placed('obj'|'npc', …)`, a missing `i` flag, an underscore-bearing regex), because both shapes
   import cleanly and then do nothing — an import-graph check cannot see them.

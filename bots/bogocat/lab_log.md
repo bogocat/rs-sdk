@@ -1954,3 +1954,44 @@ stood (an NPC that shoots from 5 tiles is under-modelled if we always fight it a
 local (`/data/` is gitignored) so a fresh machine starts with no field; and `prayertest.ts` stays
 flagged T1 until a T2 program has actually run on the observation path — the flag now says that,
 instead of claiming the data does not exist.
+
+## 2026-12-12 (evening) — T3: the client does bend to pixels, and three measurements that lied first
+
+Epic #43 item 6 wanted a number, not a bot. `scripts/vision-spike.ts` drives the **rendered** client
+with a screenshot and a mouse and nothing else: its own Chromium attached over CDP, the canvas
+element as the only input, no SDK, no cache, no world files. `scripts/lib/vision.ts` is the layer —
+a hand-rolled PNG decoder (`zlib.inflateSync` + the five filters), colour-cluster finder, frame diff,
+and a zero-mean block matcher.
+
+Measured on rsntest01 (Lumbridge east bank), 20 walk attempts + 6 scenery attempts:
+
+| task | result |
+| --- | --- |
+| minimap walk | **20/20** produced a scene change, median **313 ms** to respond, **12.5 settled moves/min**, 33 clicks (61% accepted), 20/20 also scrolled the minimap |
+| scenery click | **5/6** produced a chat response, 390-780 ms after the click |
+
+So T3 can drive the game at ~12 settled actions/minute — for coverage, not volume, exactly as the
+directive predicted. The binding limit is not vision per se, it is **not knowing what is walkable**:
+40% of minimap clicks are refused with no feedback a pixel-only agent can see, so it retries.
+
+The part worth keeping is the three false starts, all of the same shape — an oracle that could not
+have failed where it mattered:
+
+1. **The minimap is player-centred.** The first walk oracle watched the player marker and scored
+   **0/6 at every click**, each one "timing out". The marker never moves; the map scrolls under it, and
+   a frame that read "frozen" was a 33-48% scene change. Measure the 3D view, not the marker. (An idle
+   control — 0.7% change in 3 s — is what gives the 10% threshold its margin.)
+2. **The canvas is not a fixed size.** In the page's default "auto" canvas mode the element shrank
+   from 765x503 to 750x493 when the SDK panel reflowed *mid-run*, silently moving every hardcoded
+   region: scenery clicks then scored 0/6 against the wrong pixels. Pin `canvasSize=1`, hide the
+   panel, refuse wrong-sized frames, and let `diff` compare the overlap instead of throwing.
+3. **"green pixels > 500" failed at a stone chapel.** Waiting for "a rendered world" required foliage;
+   the Lumbridge chapel is gravel and gravestones, so the wait timed out on a perfectly good session.
+
+Also: blob detection accepted 80x6 strips of grass as "trees" until candidates were required to have
+two dimensions. And a build note for whoever touches this next — `puppeteer.launch()` throws
+`(0, debug_1.default) is not a function` under bun here (`@puppeteer/browsers` -> `proxy-agent` CJS
+interop); spawn Chrome with `--remote-debugging-port` and `puppeteer.connect` instead.
+
+14 unit tests pin the primitives (`scripts/test/vision.test.ts`), including the round trip through a
+765x503 PNG and `bestOffset` recovering a known shift. Suite: 155 pass, 0 fail.
