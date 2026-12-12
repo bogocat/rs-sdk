@@ -11,17 +11,27 @@
 //   normal  longbow  level 10, 100   willow  longbow  level 40, 415
 //   normal  shortbow level  5,  50   willow  shortbow level 35, 333
 // so a bow always beats arrow shafts per log, and the tier follows the log we can chop.
-// The knife itself is a map-placed ground item at (3224,3202) — no shop trip (world-index).
+// The knife itself is a map-placed ground item; the coordinate below is a *prior* and the pickup is
+// observed (`sdk.findGroundItem`), because a client cache has no ground-item spawn table — the
+// world index cannot answer this one at T2 (docs/DIRECTIVE.md §4b, issue #45).
+//
+// T2 run (2026-12-12, w17, RS_TIER=t2, DURATION_MS=40000): PASS — 406 ticks, 18 chops, 18 bows,
+// WC +11,250 / Fletching +3,750 (Fletching 22, WC 52), self-sourced. The knife was not in the pack,
+// so the prior path ran and said so: `knife: prior (3224,3202); client sees Knife@(3224,3202) on the
+// floor` then `pickup ok (Picked up Knife), carried=true`. Per-action pacing is unchanged from T1
+// here — same lite client, same tick rate; the 600 ms GUI figure belongs to a third-party client
+// and is not observed on this one.
 
 declare const process: { env: Record<string, string | undefined> };
 
 import { runScript } from '../../sdk/runner';
-import { placed } from './quest-lib';
 import { makeQuantity } from './skill-dialog';
 import { stayAlive } from './survival';
 
 const DURATION_MS = Number(process.env.DURATION_MS ?? 30_000);
 const SPOT = { x: Number(process.env.CHOP_X ?? 3193), z: Number(process.env.CHOP_Z ?? 3226) };
+/** Lumbridge kitchen floor: the map's knife spawn. Prior only — see the header. */
+const KNIFE = { x: 3224, z: 3202 };
 /**
  * Product by Fletching level and log tier — the dialog only offers what the level allows
  * (`cut_logs.dbrow`: normal shafts 1, shortbow 5, longbow 10; oak 20/25; willow 35/40), so a
@@ -80,14 +90,24 @@ await runScript(async ({ bot, sdk }) => {
     const walk = await bot.walkTo(SPOT.x, SPOT.z, 4, { timeout: 30_000 });
     if (!walk.success) throw new Error(`cannot reach (${SPOT.x},${SPOT.z}): ${walk.message}`);
 
-    // Knife: the map spawns one inside Lumbridge; pick it up rather than shopping for it.
-    if (!sdk.findInventoryItem(/knife/i)) {
-        const knifeRow = placed('obj', /^knife$/, { x: 3224, z: 3202 }, { level: 0 });
-        await bot.walkTo(knifeRow.x, knifeRow.z, 1, { timeout: 20_000 });
+    // Knife: the map spawns one inside Lumbridge; pick it up rather than shopping for it. The
+    // coordinate is a prior and the entity is observed — a client cache has no ground-item table.
+    if (sdk.findInventoryItem(/knife/i)) {
+        console.log('[fletch] knife: already carried');
+    } else {
+        await bot.walkTo(KNIFE.x, KNIFE.z, 1, { timeout: 20_000 });
+        const ground = sdk.findGroundItem(/knife/i);
+        console.log(`[fletch] knife: prior (${KNIFE.x},${KNIFE.z}); client sees ${ground ? `${ground.name}@(${ground.x},${ground.z})` : 'nothing'} on the floor`);
         const picked = await bot.pickupItem(/knife/i);
+        console.log(`[fletch] knife: pickup ${picked.success ? 'ok' : 'refused'} (${picked.message}), carried=${!!sdk.findInventoryItem(/knife/i)}`);
         if (!picked.success) {
             const again = await bot.pickupItem(/knife/i).catch(() => null);
-            if (!again?.success) throw new Error(`no knife: index has one at (${knifeRow.x},${knifeRow.z}) and pickup failed (it respawns)`);
+            if (!again?.success) {
+                // Say what is actually on the floor: a prior that has gone stale (someone else took
+                // the spawn) reads exactly like "the pickup is broken" without this line.
+                const floor = (sdk.getState()?.groundItems ?? []).map((g: any) => `${g.name}@(${g.x},${g.z})`);
+                throw new Error(`no knife: the prior puts one at (${KNIFE.x},${KNIFE.z}) and the pickup failed (it respawns); ground here: ${floor.slice(0, 8).join(', ') || 'nothing'}`);
+            }
         }
         await bot.walkTo(SPOT.x, SPOT.z, 4, { timeout: 20_000 });
     }

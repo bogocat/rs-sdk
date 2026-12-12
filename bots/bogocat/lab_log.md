@@ -1851,3 +1851,45 @@ client and is not something this server can show.
 Two test-hygiene bugs found by the same work, both of the "reads as flaky, is actually leaked state"
 kind: a provider registry that test files swapped under each other's five-second BFS runs, and
 `RS_TIER` left set by `withTier()` so later *child processes* took the portable path and exited 1.
+
+## 2026-12-12 — #45: the two programs that imported cleanly and still could not run at T2
+
+The T2 epic's static check reads *imports*, and after the two seams landed every quest program
+reported T2 while two of them could not actually run there. The gap was invisible to the check and
+obvious the moment it was named: `placed('npc', /^father_aereck$/)` asks for an NPC spawn row, and
+`placed('loc', /^shutghostcoffin$/)` asks for a *debug* name. Neither exists in a client's cache.
+`scripts/tier-check.ts` now has a second pass over the same files and fails a program on:
+
+- `placed('obj'|'npc', …)` / `findPlaced({ type: 'obj'|'npc' })` — no spawn table in a cache;
+- a literal pattern with no `i` flag, or one containing `_` — display names are Capitalised, debug
+  names never reach a client. A pattern passed as a variable (`placed('loc', lever.name, …)` in
+  `quest_ernest.ts`) is not inspectable and deliberately not flagged; those are display names.
+
+Before: `quest_ghost.ts` 10 findings, `fletch.ts` 2. After: 0, fleet-wide, pinned by a test that
+also keeps the detectors falsifiable (a fixture that must trip them). The regex-literal pass is what
+caught `/^shutghostcoffin$/`, which is neither underscore-bearing nor exotic — just a name a client
+has never heard of.
+
+**The port.** NPC rows became priors: walk to Aereck's spawn and let `waitForNpc` say whether he is
+there. The skull became `SKULL = (3120,9567)` + `findGroundItem`, which the program was already
+doing one line later. Four debug-name locs became display names — and the two Wizards' Tower ladders
+turned out to need `level` rather than a name, since both are `Ladder` and the only thing that
+separates them is which end of the tower they are on.
+
+**Measured, at T2, no staff, no `server/content/**`, no engine export:**
+
+| run | outcome |
+| --- | --- |
+| `quest_ghost.ts` w23 | **complete in 106 s** — journal `complete`, Prayer +28,125 (client units), QP 1 → 2, skull taken at the prior tile, skeleton spawned, escaped up the ladder |
+| `fletch.ts` w17 | PASS — 406 ticks, 18 chops, 18 bows, WC +11,250 / Fletching +3,750; the knife came from the prior (`client sees Knife@(3224,3202) on the floor` → `pickup ok`) |
+
+Two failures on the way there, both *not* the port: w04 has no axe (so fletch correctly reported
+"no fletching or woodcutting xp in 600 ticks") and w21 was parked on Draynor Manor L2 (so `fletch`
+died on "cannot reach (3193,3226)" — it has no floor descent; pre-existing, unrelated, worth its own
+issue if fletch is ever expected to run on a bot that quests). w23 needed `bots/w23/prep_pack.ts`
+first: the fletching session had filled all 28 slots, and the skull pickup needs one.
+
+That is now **two quests end-to-end at T2** (Cook's Assistant, The Restless Ghost) and 37 programs at
+T2 with four T1 lab instruments left. The next porting questions are the ones the epic already lists
+rather than new ones: the danger field (#43 item 3), pacing (#43 item 4), T3 (#43 item 6), and the QP
+ladder (#43 item 7).

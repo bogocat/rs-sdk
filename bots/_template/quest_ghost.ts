@@ -35,15 +35,36 @@ import {
 //
 // Stages are resumable via bots/<bot>/quests.json, and completion is only claimed when the
 // reward xp actually moves.
+//
+// T2 run (2026-12-12, w23, `RS_BOT_ENV=bots/w23/bot.local.env RS_TIER=t2 bash scripts/batch.sh w23
+// quest_ghost.ts`): PASS, the whole quest in 106 s — journal `complete`, Prayer +28,125 (client
+// units), quest points 1 -> 2, and every stage ran on the portable path:
+//
+//   aereck: taken=["I'm looking for a quest!"]        (NPC from a prior, seen by the client)
+//   urhney: amulet received, equip: true              (same)
+//   ghost dialog: took the "tell me the problem" branch
+//   skull taken at (3120,9567); skeleton spawned      (prior + findGroundItem)
+//   used skull on coffin: true                        (/^coffin$/i, display name)
+//   journal after run: complete, questPoints=2
+//
+// No staff command, no `server/content/**`, no `/api/exportCollision`, and no NPC/obj index row —
+// the two lookups that used to make this program T1-only are gone.
 
 const QUEST = 'restless_ghost';
 const BOT = process.env.BOT_USERNAME ?? 'bot';
 const REWARD_XP = 1125;
 
-// Anchors only: every target is resolved through the world index (scripts/world-index.ts),
-// nearest to these points. The NPC spawns are Aereck (3244,3206) and Urhney (3235,3153).
+// Anchors only. Two things used to be looked up here and must not be (issue #45,
+// docs/DIRECTIVE.md §4b): NPC spawns, which a client cache has no table for, and the loc/obj rows
+// by *debug* name (`shutghostcoffin`, `wizards_tower_ladder`), which exist only in the server's
+// pack/*.pack. So the NPCs are priors matched by observation, and every loc is a display name.
+// Aereck (3244,3206) and Urhney (3235,3153) are the spawn points the wiki and the content index
+// agree on; if one is missing the program walks on and says so, it does not conjure a row.
 const CHAPEL = { x: 3244, z: 3206 };
 const URHNEY = { x: 3235, z: 3153 };
+// The skull is a map-placed ground item (obj 553) at (3120,9567) L0. A prior, then observation:
+// `takeSkull` picks up whatever ground Skull the client can see from there.
+const SKULL = { x: 3120, z: 9567 };
 
 await runScript(async ({ bot, sdk }) => {
     const s0 = sdk.getState();
@@ -88,7 +109,10 @@ await runScript(async ({ bot, sdk }) => {
     // "who") and left the quest unstarted while the ledger said "spoke to Aereck". The
     // journal is the authority on whether this already happened.
     if (journal.status === 'not_started') {
-        await goTo(bot, sdk, placed('npc', /^father_aereck$/, CHAPEL), 3);
+        await goTo(bot, sdk, CHAPEL, 3);
+        // talkPath waits for the NPC itself (waitForNpc, 12 ticks): the prior gets us to the spot,
+        // the client's own entity list says whether he is there.
+        if (!(await waitForNpc(sdk, /father aereck/i))) throw new Error(`no Father Aereck in view from (${CHAPEL.x},${CHAPEL.z})`);
         const talk = await talkPath(bot, sdk, /father aereck/i, [/^i'm looking for a quest/i]);
         console.log(`[ghost] aereck: taken=${JSON.stringify(talk.taken)} unmatched=${JSON.stringify(talk.unmatched)}`);
         await sdk.waitForTicks(2).catch(() => {});
@@ -103,10 +127,9 @@ await runScript(async ({ bot, sdk }) => {
     // amulet). If the amulet was lost later, the branch is "I've lost the amulet.".
     // Evidence is the amulet itself, worn or carried (hasItem covers both).
     if (!hasItem(sdk, /ghostspeak/i)) {
-        const urhney = placed('npc', /^father_urhney$/, URHNEY);
         // He lives in a shack; walkTo opens doors on the way, and waitForNpc covers the
         // tick or two before an indoor NPC is published.
-        await goTo(bot, sdk, urhney, 1);
+        await goTo(bot, sdk, URHNEY, 1);
         await waitForNpc(sdk, /father urhney/i);
         const talk = await talkPath(bot, sdk, /father urhney/i, [
             /^(father aereck sent me to talk to you|i've lost the amulet)/i,
@@ -136,10 +159,14 @@ await runScript(async ({ bot, sdk }) => {
     //   - the "altar" is the OPENED coffin (loc_change shutghostcoffin -> restless_ghost_altar,
     //     300 ticks); the hand-in is skull-on-open-coffin, and using it on the shut one only
     //     says "Maybe I should open it first."
-    const coffinRow = placed('loc', /^shutghostcoffin$/, CHAPEL, { level: 0 });
-    const towerLadderDown = placed('loc', /^wizards_tower_laddertop$/, { x: 3104, z: 3162 }, { level: 0 });
-    const basementLadderUp = placed('loc', /^wizards_tower_ladder$/, { x: 3104, z: 9576 }, { level: 0 });
-    const skullRow = placed('obj', /^ghostskull$/, { x: 3104, z: 9576 }, { level: 0 });
+    // Display names, not debug names: the client index has `Coffin` and `Ladder`, never
+    // `shutghostcoffin` / `wizards_tower_laddertop`, and the two tower ladders are distinguished by
+    // *floor* (the anchor coordinate), not by name — one is `Climb-down` above, one is `Climb-up`
+    // in the basement at (3103,9576), a different region rather than a different plane.
+    const coffinRow = placed('loc', /^coffin$/i, CHAPEL, { level: 0 });
+    const towerLadderDown = placed('loc', /^ladder$/i, { x: 3104, z: 3162 }, { level: 0, radius: 8 });
+    const basementLadderUp = placed('loc', /^ladder$/i, { x: 3103, z: 9576 }, { level: 0, radius: 8 });
+    const skullRow = SKULL;
     const inBasement = () => here(sdk).z > 6400;
     const eatIfHurt = async () => {
         const p = sdk.getState()?.player;
@@ -193,7 +220,7 @@ await runScript(async ({ bot, sdk }) => {
         }
         await goTo(bot, sdk, skullRow, 1);
         const ground = sdk.findGroundItem(/^skull$/i);
-        if (!ground) throw new Error(`index places the skull at (${skullRow.x},${skullRow.z}); client sees no ground Skull from (${here(sdk).x},${here(sdk).z})`);
+        if (!ground) throw new Error(`the prior puts the skull at (${skullRow.x},${skullRow.z}); the client sees no ground Skull from (${here(sdk).x},${here(sdk).z})`);
         await bot.pickupItem(ground).catch(() => null);
         await sdk
             .waitForCondition((s: any) => (s?.inventory ?? []).some((i: any) => /^skull$/i.test(i.name)) || !!s?.dialog?.isOpen, 8000)

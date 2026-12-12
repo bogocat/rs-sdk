@@ -110,14 +110,35 @@ server sends). Two invariants came out of it:
 - **Per-action pacing is unchanged on this server**, because both tiers drive the same lite client at
   the same tick rate. The 600 ms/GUI claim is a property of a *third-party* client and stays unmeasured
   until the RuneLite bridge or the T3 spike exists — do not quote it as if it were observed here.
-- **The porting rules the T2 run taught**, in order of how often they bit:
+- **The porting rules the T2 run taught**, in order of how often they bit — each now has a program
+  that follows it, so the rule is a shape in the code rather than advice:
   1. Ground items and NPCs have no spawn table in a client's cache. Portable programs get the
      *coordinate* from a prior and the *entity* from observation (walk to the field, milk whatever cow
-     is there).
+     is there). Followed by `quest_cooks.ts` (`FARM`/`COW_FIELD` priors + `pickUp`, the cow from
+     `findNearbyNpc`), `quest_ghost.ts` (Aereck/Urhney spawn priors + `waitForNpc`; the skull's
+     `SKULL` prior + `findGroundItem`) and `fletch.ts` (`KNIFE` prior + `pickupItem`).
   2. Debug names (`hopper_lumbridge`, `shutghostcoffin`) exist only in the server's `pack/*.pack`. Match
      display names, case-insensitively, or the pattern silently works on T1 and misses on T2.
+     Followed by `quest_cooks.ts` (`/^hopper$/i`, `/^flour bin$/i`), `quest_ghost.ts` (`/^coffin$/i`,
+     `/^ladder$/i` — the two Wizards' Tower ladders are told apart by anchor *floor*, not by name) and
+     `quest_ernest.ts` (the `LEVERS` table is display names).
   3. A client's collision is the static map **plus** the loc mutations the server sends. A provider
-     built from the cache alone is right about scenery and can be wrong about a gate.
+     built from the cache alone is right about scenery and can be wrong about a gate. Followed by
+     `collision-client.ts` (the overlay hook), and by every program that routes at T2
+     (`quest_cooks.ts`, `quest_ghost.ts`) — `map_adjudicate.ts` is the program that *measures* the
+     two maps against each other.
+
+  `scripts/tier-check.ts` now fails a program on rules 1 and 2 statically
+  (`placed('obj'|'npc', …)`, a missing `i` flag, an underscore-bearing regex), because both shapes
+  import cleanly and then do nothing — an import-graph check cannot see them.
+- **Two more programs ported (2026-12-12, #45).** `RS_TIER=t2 … fletch.ts` on w17: 406 ticks,
+  18 chops, 18 bows, WC +11,250 / Fletching +3,750, and the knife came from its prior +
+  observation ("client sees Knife@(3224,3202) on the floor", "pickup ok"). `RS_TIER=t2 …
+  quest_ghost.ts` on w23 completed **The Restless Ghost** in 106 s — journal `complete`, Prayer
+  +28,125 (client units), quest points 1 → 2 — with no NPC/obj index row and no debug-name lookup:
+  Aereck and Urhney came from spawn priors matched by `waitForNpc`, the skull from the `SKULL`
+  prior + `findGroundItem`, and the coffin and both Wizards' Tower ladders from `/^coffin$/i` and
+  `/^ladder$/i` + `level`. Two quests are now T2 end-to-end (Cook's Assistant, The Restless Ghost).
 
 ## 5. Consequences, stated up front
 
