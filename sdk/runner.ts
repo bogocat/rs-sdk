@@ -410,6 +410,15 @@ export async function runScript(
     // envFlag, not a truthiness check: `RS_STATUS=0` is the *string* "0", which is truthy,
     // so a supervisor disabling the layer for a helper run must not be ignored.
     const observe = envFlag('RS_TRACE') || envFlag('RS_STATUS') ? createObserver({ bot, sdk }) : null;
+    // The danger field is learned, not shipped (`docs/DIRECTIVE.md` §4b rule 1: a client has no NPC
+    // spawn table, so `hostiles.ts` has nothing to read at T2). `RS_DANGER_LOG=1` samples the packet
+    // stream for unprovoked attacks and appends them to data/danger-observed.json at the end of the
+    // run — every enabled session teaches the fleet where it gets hit.
+    let danger: ReturnType<typeof import('../scripts/lib/danger-observed').createDangerRecorder> | null = null;
+    if (envFlag('RS_DANGER_LOG')) {
+        const mod = await import('../scripts/lib/danger-observed' as string);
+        danger = mod.createDangerRecorder(sdk);
+    }
     const ctx: ScriptContext = {
         bot: observe ? observe.bot : bot,
         sdk,
@@ -500,6 +509,10 @@ export async function runScript(
         process.off('SIGTERM', onSigterm);
         process.off('SIGINT', onSigint);
         process.off('SIGHUP', onSighup);
+        if (danger) {
+            const learned = danger.stop();
+            if (learned > 0) console.log(`[danger] recorded ${learned} unprovoked attack(s) for the danger field`);
+        }
     }
 
     // Get final state

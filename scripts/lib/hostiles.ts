@@ -28,6 +28,7 @@
 // wants the narrow set.
 
 import { loadWorldIndex, type Placed } from '../../scripts/world-index';
+import { loadObservations } from './danger-observed';
 
 export type Point = { x: number; z: number };
 
@@ -48,16 +49,42 @@ export type HostileSpawn = {
  * players via an attack op, and `op2=Attack` to carry it out.
  */
 let warnedNoHuntmode = false;
+let announcedObserved = false;
 
 export function hostileSpawns(opts: { strict?: boolean } = {}): HostileSpawn[] {
     const rows = loadWorldIndex();
     const out: HostileSpawn[] = [];
     // The danger field is server config: `huntmode`/`huntrange` are not in the client cache, so the
-    // cache-derived index (T2) has no rows that can be hostile. Say so once instead of silently
-    // returning an empty danger field — an empty field means "walk straight at it".
-    if (!warnedNoHuntmode && rows.length > 0 && rows.every(r => r.type !== 'npc')) {
-        warnedNoHuntmode = true;
-        console.warn('[hostiles] the installed world index has no NPC rows (client cache has no spawn table) — the danger field is empty; T2 routing will not avoid hostiles');
+    // cache-derived index (T2) has no NPC rows that can be hostile. Until 2026-12-12 that meant an
+    // empty field, i.e. "walk straight at it". Now it means "use what the fleet has observed":
+    // `danger-observed.ts` records every unprovoked attack with the attacker's tile and the distance
+    // it hit from, which is the same predicate (this NPC starts fights) with a measured radius
+    // instead of a configured one. Prefer the config when it exists — it is complete — and fall back
+    // to observation, never to silence.
+    if (rows.length > 0 && rows.every(r => r.type !== 'npc')) {
+        const observed = loadObservations();
+        if (observed.length > 0) {
+            if (!announcedObserved) {
+                announcedObserved = true;
+                console.warn(`[hostiles] no NPC rows in the installed index (client cache has no spawn table) — danger field from ${observed.length} observed attack(s), RS_DANGER_LOG=1 to collect more`);
+            }
+            return observed.map(o => ({
+                name: o.npc,
+                debug: `observed:${o.npc}`,
+                x: o.x,
+                z: o.z,
+                // `level` is the floor in both shapes: mixing a combat level in here would put a
+                // dungeon mob on the surface.
+                level: o.plane,
+                huntmode: 'observed',
+                // Observed reach is a floor on the real `huntrange`, so it is never rounded down.
+                huntrange: Math.max(1, o.reach),
+            }));
+        }
+        if (!warnedNoHuntmode) {
+            warnedNoHuntmode = true;
+            console.warn('[hostiles] the installed world index has no NPC rows (client cache has no spawn table) and no attacks have been observed yet — the danger field is empty; T2 routing will not avoid hostiles (RS_DANGER_LOG=1 collects)');
+        }
     }
     for (const r of rows) {
         if (r.type !== 'npc') continue;

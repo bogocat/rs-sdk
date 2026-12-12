@@ -586,24 +586,21 @@ export async function walkRoute(
     // margin, with the start and the goal kept open (a dungeon landing is usually inside a spawn's
     // sight radius, which would otherwise seal the bot in).
     const wantAvoid = opts.avoidHostiles ?? process.env.ROUTE_AVOID !== '0';
-    // The danger field is built from NPC `huntmode`, which exists only in server content — so on a
-    // portable run there is no field to build and the walk proceeds without avoidance rather than
-    // borrowing T1 data. Loaded lazily so that importing this library does not make every quest T1.
+    // The danger field has two sources and `hostiles.ts` picks between them, so this no longer has
+    // to know which tier it is on: T1 reads NPC `huntmode` from server config, T2 reads what the
+    // fleet has *observed* (`danger-observed.ts` — every unprovoked attack, with the attacker's tile
+    // and the distance it hit from). Loaded lazily so importing this library does not make every
+    // quest T1, and an empty store still means "walk direct" rather than an error.
     const avoid = wantAvoid
         ? await (async () => {
-              const [{ avoidTiles }, tier] = await Promise.all([
-                  import('../../scripts/lib/hostiles'),
-                  import('./tier'),
-              ]);
-              if (tier.isPortable()) {
-                  console.log('[walkRoute] no danger field at T2 (huntmode is server config); walking direct');
-                  return undefined;
-              }
-              return avoidTiles(
+              const { avoidTiles } = await import('../../scripts/lib/hostiles');
+              const tiles = avoidTiles(
                   { x: Math.round((at.x + to.x) / 2), z: Math.round((at.z + to.z) / 2) },
                   Math.max(Math.abs(at.x - to.x), Math.abs(at.z - to.z)) / 2 + 120,
                   { level, keepOpen: [{ ...at, r: 1 }, { ...to, r: 2 }] },
               );
+              if (tiles.size === 0) console.log('[walkRoute] empty danger field (no config rows and no observations here); walking direct');
+              return tiles;
           })()
         : undefined;
 
