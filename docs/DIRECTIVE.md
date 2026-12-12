@@ -128,6 +128,15 @@ server sends). Two invariants came out of it:
      (`quest_cooks.ts`, `quest_ghost.ts`) — `map_adjudicate.ts` is the program that *measures* the
      two maps against each other.
 
+- **The danger field is observed, not configured (2026-12-12, #43 item 3).** `hostiles.ts` used to
+  answer "which tiles are dangerous" from `huntmode`/`huntrange`, which a client cache does not carry,
+  so T2 routing had no danger field at all. `scripts/lib/danger-observed.ts` now records every
+  *unprovoked* NPC attack — attacker tile, floor, and the distance it hit from, which is a floor on
+  its real sight radius — and `hostiles.ts` falls back to that store whenever the installed index has
+  no NPC rows. `RS_DANGER_LOG=1` collects during any run. Retaliation (we hit it first) is not
+  danger, and an attack the scene cannot attribute to exactly one candidate is dropped, not guessed.
+  `walkRoute` no longer branches on the tier: an empty field means "nothing observed here".
+
   `scripts/tier-check.ts` now fails a program on rules 1 and 2 statically
   (`placed('obj'|'npc', …)`, a missing `i` flag, an underscore-bearing regex), because both shapes
   import cleanly and then do nothing — an import-graph check cannot see them.

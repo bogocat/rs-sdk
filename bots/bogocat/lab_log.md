@@ -1893,3 +1893,64 @@ That is now **two quests end-to-end at T2** (Cook's Assistant, The Restless Ghos
 T2 with four T1 lab instruments left. The next porting questions are the ones the epic already lists
 rather than new ones: the danger field (#43 item 3), pacing (#43 item 4), T3 (#43 item 6), and the QP
 ladder (#43 item 7).
+
+## 2026-12-12 (later) — the danger field is whatever hit us, and three quiet runs that proved nothing
+
+Epic #43 item 3 was deferred with a reason: `hostiles.ts` decides what is dangerous from NPC
+`huntmode`/`huntrange`, which is server config, so at T2 the danger field was empty and `walkRoute`
+walked straight at the wolves. Two accounts had already died on the tombstone→Betty leg that way.
+
+**The replacement is the packet stream.** `combatEvents` already carries `damage_taken` with the
+attacker's `sourceIndex`, and `nearbyNpcs` resolves that to a name, a tile, a combat level and the
+exact route tile. `scripts/lib/danger-observed.ts` turns those into one row per NPC tile —
+`{npc, x, z, plane, reach, damage, tick}` — where `reach` is the Chebyshev distance at the moment the
+hit landed, i.e. a **floor** on its real sight radius, not a guess at it. `RS_DANGER_LOG=1` collects
+during any run; `hostiles.ts` prefers config when the installed index has NPC rows (T1) and falls
+back to the store when it does not (T2), so `avoidTiles`/`hostilesNear`/`walkRoute` needed no new
+interface. `walkRoute` no longer branches on the tier at all: an empty field now means "nothing has
+ever been observed here", which is a fact, rather than "we cannot know", which was an excuse.
+
+Two guards keep the store from filling with lies:
+
+- **retaliation is not danger** — if we dealt damage to that NPC in the same snapshot, the hit says
+  only that it fights back;
+- **ambiguous attribution is dropped** — the client's player splat names no attacker (it reports
+  whoever the player faces), so a splat with no facing NPC and more than one candidate in range is
+  counted as `unattributable`, never guessed.
+
+**Three runs that recorded nothing, and why each null was worthless on its own:**
+
+| run | what happened | what it taught |
+| --- | --- | --- |
+| w23, highwayman (3110,3295), 25 ticks | hp 37 → 37 | a level-5 Highwayman will not attack a level-36 player: the engine skips players above `vislevel * 2`. "It is aggressive" is not "it will attack *me*". |
+| w23, dark wizard (3088,3238), 12 ticks | hp 37 → 37 | the target was found from a spawn tile and the bot stood 3 tiles from it. Correct prediction, wrong instrument — the tile said where the wizard *belongs*. |
+| w23, /dark wizard/i, 20 ticks | hp 37 → 37 | the live NPC it actually found was **level 7** (the young Draynor wizards), not 20. Same `vislevel * 2` skip, now measured rather than assumed. |
+
+So `danger_probe.ts` was rewritten mid-session to follow a **live** NPC by name rather than a
+hardcoded tile (the same lesson `prayertest.ts` learned first), and to print what it can see before
+it waits — a quiet run is now explainable from the log instead of inferred afterwards.
+
+**The run that worked** (w25, combat 12, 12 hp, so a level-7 wizard does engage it):
+
+```
+[danger] Dark wizard (3084,3236) L0 hit us for 0 from 1 tile(s) — unprovoked (facing)
+[danger] 3 unprovoked hits seen: 1 recorded, 0 inferred from the scene, 1 retaliation, 1 unattributable
+[danger] recorded 1 unprovoked attack(s) for the danger field
+```
+
+and at T2, with a loc-only index (what a client cache gives you):
+
+```
+$ bun scripts/lib/danger-observed.ts
+Dark wizard          tiles=1   reach<=1 maxHit=0 level=7
+$ # client-cache index + that store:
+[hostiles] no NPC rows in the installed index (client cache has no spawn table)
+           — danger field from 1 observed attack(s), RS_DANGER_LOG=1 to collect more
+avoidTiles has 3084,3236: true   (the 3x3 patch; 2 tiles away stays open)
+```
+
+Honest limits, recorded rather than fixed: the reach is only as large as the closest we have ever
+stood (an NPC that shoots from 5 tiles is under-modelled if we always fight it at 2); the store is
+local (`/data/` is gitignored) so a fresh machine starts with no field; and `prayertest.ts` stays
+flagged T1 until a T2 program has actually run on the observation path — the flag now says that,
+instead of claiming the data does not exist.
