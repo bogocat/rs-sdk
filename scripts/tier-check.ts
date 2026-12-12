@@ -33,7 +33,7 @@ const ROOT = join(import.meta.dir, '..');
 /** Modules whose *knowledge* comes from this server rather than from a client. */
 const PRIVILEGED: Array<{ id: string; why: string }> = [
     { id: 'scripts/lib/world-index-content.ts', why: 'reads server/content/** (loc/NPC/obj placements, configs)' },
-    { id: 'scripts/lib/hostiles.ts', why: 'needs NPC huntmode/huntrange, which exist only in server content' },
+    { id: 'scripts/lib/hostiles.ts', why: 'prefers NPC huntmode/huntrange from server content (T2 falls back to observed attacks, so this stays flagged until a T2 program has run on the observation path)' },
     { id: 'scripts/lib/collision-export.ts', why: 'the engine collision export itself (/api/exportCollision)' },
     // `scripts/lib/route.ts` used to be privileged; it is now provider-agnostic (docs/DIRECTIVE.md),
     // and the export moved behind `collision-export.ts`, which this list flags.
