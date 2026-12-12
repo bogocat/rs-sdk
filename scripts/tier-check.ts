@@ -18,6 +18,12 @@
 //     export). Reporting that once per program would hide the per-program signal.
 //   - it scans for `::` chat literals. Staff commands are a *state-creating* tool in the lab; a
 //     program that ships one has a T1 resolution step, which `docs/DIRECTIVE.md` §3 forbids.
+//   - it scans for the two *placement* shapes that work at T1 and silently do nothing at T2
+//     (`docs/DIRECTIVE.md` §4b, rules 1 and 2). An import graph can be clean while the program
+//     still asks the index for a row the portable source cannot have, so this needs its own pass:
+//     `placed('obj'|'npc', ...)` (a client cache has no spawn table) and a case-sensitive or
+//     debug-name pattern (`/^shutghostcoffin$/` matches the server's `pack/*.pack`, not the
+//     client's "Coffin").
 
 import { readdirSync, readFileSync, existsSync, statSync } from 'fs';
 import { dirname, join, relative, resolve } from 'path';
@@ -46,6 +52,8 @@ type Program = {
     tier: 't1' | 't2';
     reasons: string[];
     cheats: string[];
+    /** Findings from the portable-placement pass (§4b rules 1 and 2). Each makes a program T1. */
+    placements: string[];
     harness: boolean;
 };
 
@@ -86,6 +94,52 @@ function t1SdkCalls(file: string): string[] {
     const hits: string[] = [];
     for (const re of T1_SDK_CALLS) for (const m of text.matchAll(re)) hits.push(m[0].replace(/[\s(]/g, ''));
     return [...new Set(hits)];
+}
+
+const RULE_SPAWN_TABLE =
+    'a client cache has no ground-item or NPC spawn table — take the coordinate from a prior and the entity from observation';
+const RULE_DEBUG_NAME =
+    'debug-name shape, which exists only in the server\'s pack/*.pack — the client index carries display names ("Coffin", "Ladder")';
+const RULE_CASE =
+    'case-sensitive pattern — display names are Capitalised ("Coffin") and a server debug name ("shutghostcoffin") is not in a client index at all';
+
+function lineOf(text: string, index: number): number {
+    let line = 1;
+    for (let i = 0; i < index && i < text.length; i++) if (text[i] === '\n') line++;
+    return line;
+}
+
+/**
+ * The placement shapes that pass the import check and still cannot run at T2.
+ *
+ * Both were found by running programs at T2 (issue #45): `placed('obj', /^ghostskull$/)` has no row
+ * to match, and `/^shutghostcoffin$/` is a server-side debug name. A pattern passed as a variable
+ * (`placed('loc', lever.name, ...)`) is not inspectable here and is deliberately not flagged —
+ * `quest_ernest.ts` passes display-name RegExps that way and is portable.
+ */
+function placementsOf(file: string): string[] {
+    const text = stripComments(readFileSync(file, 'utf8'));
+    const hits = new Set<string>();
+
+    // 1. `placed('obj', ...)` / `findPlaced({ type: 'npc', ... })`
+    for (const m of text.matchAll(/\b(?:placed|findPlaced)\s*\(\s*(?:['"](loc|npc|obj)['"]|\{[^}]*?\btype\s*:\s*['"](loc|npc|obj)['"])/g)) {
+        const type = m[1] ?? m[2]!;
+        if (type === 'loc') continue;
+        hits.add(`line ${lineOf(text, m.index!)}: ${m[0].replace(/\s+/g, ' ')}…) — ${type}: ${RULE_SPAWN_TABLE}`);
+    }
+
+    // 2. a literal pattern: debug name, or case-sensitive against a Capitalised display name.
+    for (const m of text.matchAll(/\bplaced\s*\(\s*['"](?:loc|npc|obj)['"]\s*,\s*(\/(?:\\\/|[^\/\n])*\/[a-z]*)/g)) {
+        const literal = m[1]!;
+        const end = literal.lastIndexOf('/');
+        const source = literal.slice(1, end);
+        const flags = literal.slice(end + 1);
+        const at = `line ${lineOf(text, m.index!)}: placed(…, ${literal})`;
+        if (source.includes('_')) hits.add(`${at} — ${RULE_DEBUG_NAME}`);
+        else if (!flags.includes('i')) hits.add(`${at} — ${RULE_CASE}`);
+    }
+
+    return [...hits];
 }
 
 /** Remove comments without touching string contents, so doc examples are not read as code. */
@@ -134,6 +188,7 @@ function cheatsOf(file: string): string[] {
 function check(entry: string): Program {
     const reasons = new Set<string>();
     const cheats = new Set<string>();
+    const placements = new Set<string>();
     let usesHarness = false;
     const seen = new Set<string>();
     const queue = [resolve(entry)];
@@ -149,6 +204,7 @@ function check(entry: string): Program {
 
         if (!CHEAT_ALLOWED.has(id)) for (const c of cheatsOf(file)) cheats.add(`${c}  (${id})`);
         for (const c of t1SdkCalls(file)) cheats.add(`${c}()  (${id}) — routes on the engine export`);
+        for (const p of placementsOf(file)) placements.add(`${p}  (${id})`);
 
         if (BOUNDARIES.has(id)) {
             usesHarness = true;
@@ -162,9 +218,10 @@ function check(entry: string): Program {
 
     return {
         file: rel(resolve(entry)),
-        tier: reasons.size || cheats.size ? 't1' : 't2',
+        tier: reasons.size || cheats.size || placements.size ? 't1' : 't2',
         reasons: [...reasons],
         cheats: [...cheats],
+        placements: [...placements],
         harness: usesHarness,
     };
 }
@@ -194,7 +251,10 @@ if (import.meta.main) {
         console.log(`${badge}  ${p.file}`);
         for (const r of p.reasons) console.log(`      needs: ${r}`);
         for (const c of p.cheats) console.log(`      cheat: ${c}`);
+        for (const s of p.placements) console.log(`      breaks: ${s}`);
     }
+    const placed = programs.filter(p => p.placements.length > 0);
     console.log(`\n${t2.length} program(s) at T2, ${t1.length} at T1` +
+        `, ${placed.length} blocked on a placement (obj/npc row or a debug-name/case-sensitive pattern)` +
         (programs.some(p => p.harness) ? ' (all of them run through the T1 harness, sdk/runner.ts)' : ''));
 }

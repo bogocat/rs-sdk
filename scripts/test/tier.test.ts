@@ -6,7 +6,8 @@
 // export — is `scripts/tier-check.ts`, which is checked against real programs below.
 
 import { describe, expect, test } from 'bun:test';
-import { readFileSync } from 'fs';
+import { mkdtempSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
 import { join } from 'path';
 
 const ROOT = join(import.meta.dir, '..', '..');
@@ -119,5 +120,57 @@ describe('tier-check (static): the leak is an import, so the check reads imports
         // It used to be T1 through world-index + hostiles; both are provider- or lazily-loaded now.
         expect(wf.tier).toBe('t2');
         expect(wf.reasons).toEqual([]);
+    }, 30_000);
+
+    test('no program is blocked on a placement the client cache cannot answer (issue #45)', async () => {
+        const { execFileSync } = await import('child_process');
+        const out = JSON.parse(execFileSync('bun', ['scripts/tier-check.ts', '--json'], { cwd: ROOT, encoding: 'utf8' }));
+        // `placed('obj'|'npc')` and debug-name / case-sensitive patterns import cleanly and then do
+        // nothing at T2, so the import pass alone cannot see them. This is the fleet-wide claim.
+        expect(out.programs.flatMap((p: any) => p.placements)).toEqual([]);
+    }, 30_000);
+});
+
+describe('tier-check (static): the placement pass fails a program that would be silent at T2', () => {
+    // A fixture rather than a program, so the check stays falsifiable after #45 is fixed: if the
+    // detectors stop firing, these tests go red even though every real program is clean.
+    const fixture = (body: string) => {
+        const dir = mkdtempSync(join(tmpdir(), 'rs-tier-'));
+        const file = join(dir, 'program.ts');
+        writeFileSync(file, body);
+        return file;
+    };
+
+    test('an obj lookup and a debug-name pattern both make a program T1, with the line', async () => {
+        const { execFileSync } = await import('child_process');
+        const file = fixture(
+            [
+                "import { placed } from './quest-lib';",
+                "const skull = placed('obj', /^ghostskull$/, { x: 3104, z: 9576 });",
+                "const coffin = placed('loc', /^shutghostcoffin$/, { x: 3244, z: 3206 });",
+            ].join('\n')
+        );
+        const p = JSON.parse(
+            execFileSync('bun', ['scripts/tier-check.ts', '--json', file], { cwd: ROOT, encoding: 'utf8' })
+        ).programs[0];
+        expect(p.tier).toBe('t1');
+        // The obj row and the pattern are two findings, and neither hides the other.
+        expect(p.placements.join('\n')).toMatch(/line 2: placed\('obj'…\).*no ground-item or NPC spawn table/);
+        expect(p.placements.join('\n')).toMatch(/line 3: placed\(…, \/\^shutghostcoffin\$\/\).*case-sensitive|debug-name/);
+    }, 30_000);
+
+    test('a display-name loc pattern with the i flag passes, which is the portable shape', async () => {
+        const { execFileSync } = await import('child_process');
+        const file = fixture(
+            [
+                "import { placed } from './quest-lib';",
+                "const ladder = placed('loc', /^ladder$/i, { x: 3104, z: 3162 }, { level: 0, radius: 8 });",
+                "const coffin = placed('loc', /^coffin$/i, { x: 3244, z: 3206 }, { level: 0 });",
+            ].join('\n')
+        );
+        const p = JSON.parse(
+            execFileSync('bun', ['scripts/tier-check.ts', '--json', file], { cwd: ROOT, encoding: 'utf8' })
+        ).programs[0];
+        expect(p.placements).toEqual([]);
     }, 30_000);
 });
