@@ -45,6 +45,8 @@ interface LaneEntry {
   controller: AbortController;
   /** True once this session's task has started (as opposed to still queued). */
   ran: boolean;
+  /** True for disconnect_bot's own task: one disconnect at a time, never interrupted by a newer one. */
+  interrupt?: boolean;
   /** Fires when the entry stops needing the lane: task done + hold settled, or cancelled/interrupted. */
   settled: Promise<void>;
   isSettled: boolean;
@@ -89,7 +91,7 @@ export class BotExecutions {
   /** Newest entry per bot; older unsettled entries are reachable via pred. Settled links are pruned lazily on the next queue. */
   private lanes = new Map<string, LaneEntry>();
 
-  async run<T>(name: string, signal: AbortSignal | undefined, task: (controller: AbortController) => Promise<QueueResult<T>>, options: { skipAbortedPredecessors?: boolean } = {}): Promise<T> {
+  async run<T>(name: string, signal: AbortSignal | undefined, task: (controller: AbortController) => Promise<QueueResult<T>>, options: { skipAbortedPredecessors?: boolean; interrupt?: boolean } = {}): Promise<T> {
     const key = name.toLowerCase();
     const controller = new AbortController();
     // A client cancellation must stop the session whether it is queued or already running.
@@ -100,6 +102,7 @@ export class BotExecutions {
     const settled = new Promise<void>(resolve => { resolveSettled = resolve; });
     const entry: LaneEntry = {
       controller, ran: false, settled, isSettled: false,
+      interrupt: options.interrupt === true,
       release: () => { entry.isSettled = true; resolveSettled(); },
     };
     try {
@@ -138,16 +141,20 @@ export class BotExecutions {
    * waiting for their holds: the socket is about to be torn down, so the
    * predecessor's in-flight calls cannot mutate anything after it anyway.
    * The interrupted holder reports `cancelled` ("Interrupted by disconnect_bot");
-   * queued sessions report `cancelled` and never run.
+   * queued sessions report `cancelled` and never run. A disconnect whose client
+   * already went away interrupts nothing, and a second disconnect queues behind
+   * an in-flight one instead of racing it (the teardown itself is not abort-aware).
    */
   async interruptAndRun<T>(name: string, signal: AbortSignal | undefined, task: (controller: AbortController) => Promise<QueueResult<T>>): Promise<T> {
+    if (signal?.aborted) throw clientAbortReason(signal);
     const reason = new ExecutionStopped('cancelled', 'Interrupted by disconnect_bot');
     for (let p = this.lanes.get(name.toLowerCase()); p; p = p.pred) {
       if (p.isSettled) continue;
+      if (p.ran && p.interrupt) continue; // another disconnect is mid-flight; queue behind it below
       if (!p.controller.signal.aborted) p.controller.abort(reason);
       if (p.ran) p.release(); // already answered; its hold must not gate the disconnect
     }
-    return this.run(name, signal, task, { skipAbortedPredecessors: true });
+    return this.run(name, signal, task, { skipAbortedPredecessors: true, interrupt: true });
   }
 
   private async awaitTurn(entry: LaneEntry, skipAborted: boolean): Promise<void> {
@@ -361,9 +368,17 @@ export async function executeCode(
 
       const structured: ExecuteCodeResult = { ok: !failed, result: value, logs: logs.lines(), error, elapsedMs: Date.now() - started, world: worldSummary };
       // The lane stays locked until calls this session already started have settled, so the
-      // next same-bot session cannot interleave with them. Started calls cannot be force-aborted.
+      // next same-bot session cannot interleave with them. Started calls cannot be force-aborted,
+      // and nearly all of them reject within milliseconds of the abort signal - but a call that
+      // ignores it (a raw ws close wait, an unbounded fetch) must not wedge the lane forever,
+      // so the hold is capped at one more session budget. The straggler keeps running detached.
       const pending = failed ? [...inFlight, ...(connectHold ? [connectHold] : [])] : [];
-      const holdUntil = pending.length > 0 ? Promise.allSettled(pending).then(() => {}) : undefined;
+      let holdUntil: Promise<unknown> | undefined;
+      if (pending.length > 0) {
+        let cancelCap: () => void = () => {};
+        const cap = new Promise<void>(resolve => { const timer = setTimeout(() => resolve(), timeoutMs); cancelCap = () => clearTimeout(timer); });
+        holdUntil = Promise.race([Promise.allSettled(pending).then(() => {}), cap]).finally(cancelCap);
+      }
       return { value: response(parts.join('\n').trim() || '(no output)', structured), holdUntil };
     });
   } catch (error) {

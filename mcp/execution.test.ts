@@ -95,10 +95,10 @@ describe('minimal execute_code session', () => {
     });
     const executions = new BotExecutions();
 
-    const first = executeCode(manager, 'alpha', 'await sdk.first(); await sdk.second();', 10, undefined, executions, worldNone);
+    const first = executeCode(manager, 'alpha', 'await sdk.first(); await sdk.second();', 60, undefined, executions, worldNone);
     await Bun.sleep(5); // first started, parked inside sdk.first()
-    const second = executeCode(manager, 'alpha', 'return await sdk.probe();', 1_000, undefined, executions, worldNone);
-    await Bun.sleep(30); // first timed out; second must not have started
+    const second = executeCode(manager, 'alpha', 'return await sdk.probe();', 5_000, undefined, executions, worldNone);
+    await Bun.sleep(80); // first timed out (~60ms) and is holding the lane; second must not have started
 
     const firstResult = await first;
     expect(firstResult.isError).toBeTrue();
@@ -206,6 +206,97 @@ describe('minimal execute_code session', () => {
     expect(events).toEqual(['first:start', 'disconnect', 'first:end']);
   });
 
+  test('caps the quiescence hold so a never-settling call cannot wedge the lane', async () => {
+    let stragglerSettled = false;
+    const manager = managerOf({
+      alpha: sdk({
+        forever: () => new Promise<void>(() => {}), // ignores the abort signal entirely
+        settled: () => { stragglerSettled = true; },
+      }),
+    });
+    const executions = new BotExecutions();
+
+    const first = executeCode(manager, 'alpha', 'sdk.forever(); await Bun.sleep(40); return 1;', 20, undefined, executions, worldNone);
+    await Bun.sleep(5);
+    const second = executeCode(manager, 'alpha', 'return 2;', 5_000, undefined, executions, worldNone);
+
+    const firstResult = await first;
+    expect(firstResult.isError).toBeTrue();
+    expect(structured(firstResult).error).toMatchObject({ kind: 'timeout' });
+
+    // The hold grants the lane after at most one more session budget even though
+    // the straggler never settles; it keeps running detached, unharming the next session.
+    const secondResult = await second;
+    expect(secondResult.isError).toBeUndefined();
+    expect(structured(secondResult)).toMatchObject({ ok: true, result: 2 });
+    expect(stragglerSettled).toBeFalse();
+  });
+
+  test('a pre-cancelled disconnect interrupts nothing', async () => {
+    const events: string[] = [];
+    const manager = managerOf({
+      alpha: sdk({ step: async () => { events.push('step'); await Bun.sleep(10); events.push('step-end'); } }),
+    });
+    const executions = new BotExecutions();
+
+    const holder = executeCode(manager, 'alpha', 'await sdk.step(); return "done";', 5_000, undefined, executions, worldNone);
+    await Bun.sleep(3);
+    const controller = new AbortController();
+    controller.abort(new Error('client gone before disconnect')); // the MCP client gave up on the disconnect before it ran
+    await expect(executions.interruptAndRun('alpha', controller.signal, async () => {
+      events.push('disconnect-ran');
+      return { value: undefined };
+    })).rejects.toThrow('client gone before disconnect');
+
+    const holderResult = await holder;
+    expect(holderResult.isError).toBeUndefined();
+    expect(structured(holderResult).result).toBe('done'); // the holder was never disturbed
+    expect(events).toEqual(['step', 'step-end']); // and the disconnect task never ran
+  });
+
+  test('a second disconnect queues behind an in-flight one instead of racing it', async () => {
+    const events: string[] = [];
+    let releaseFirst!: () => void;
+    const gate = new Promise<void>(resolve => { releaseFirst = resolve; });
+    const executions = new BotExecutions();
+
+    const first = executions.interruptAndRun('alpha', undefined, async () => {
+      events.push('d1:start');
+      await gate;
+      events.push('d1:end');
+      return { value: 'one' };
+    });
+    await Bun.sleep(3);
+    const second = executions.interruptAndRun('alpha', undefined, async () => {
+      events.push('d2:start');
+      return { value: 'two' };
+    });
+    await Bun.sleep(10);
+
+    expect(events).toEqual(['d1:start']); // d2 waits; d1 was not aborted by d2
+    releaseFirst();
+    expect(await first).toBe('one');
+    expect(await second).toBe('two');
+    expect(events).toEqual(['d1:start', 'd1:end', 'd2:start']);
+  });
+
+  test('a rejecting or cancelled-before-running predecessor lets later sessions proceed', async () => {
+    const executions = new BotExecutions();
+    const order: string[] = [];
+
+    const boom = executions.run('alpha', undefined, async () => { await Bun.sleep(5); throw new Error('task failed'); });
+    await expect(boom).rejects.toThrow('task failed');
+
+    const cancelled = new AbortController();
+    cancelled.abort(new Error('client gone'));
+    await expect(executions.run('alpha', cancelled.signal, async () => { order.push('never-1'); return { value: 0 }; }))
+      .rejects.toThrow('client gone');
+
+    const next = await executions.run('alpha', undefined, async () => { order.push('next'); return { value: 1 }; });
+    expect(next).toBe(1);
+    expect(order).toEqual(['next']);
+  });
+
   test('keeps the next session queued until a timed-out session is quiescent, connect included', async () => {
     const connections = new Map<string, BotConnection>();
     let releaseConnect!: () => void;
@@ -224,14 +315,14 @@ describe('minimal execute_code session', () => {
     const executions = new BotExecutions();
 
     // Connect hangs; the session times out waiting for fresh state.
-    const first = await executeCode(manager, 'alpha', 'return 1;', 10, undefined, executions, worldNone);
+    const first = await executeCode(manager, 'alpha', 'return 1;', 60, undefined, executions, worldNone);
     expect(first.isError).toBeTrue();
     expect(structured(first).error).toMatchObject({ kind: 'timeout' });
     expect(structured(first).error!.activeActions).toContain('Connecting / waiting for fresh state');
 
     // The next session must not start (or re-connect) while the first is quiescing.
     const second = executeCode(manager, 'alpha', 'return 2;', 5_000, undefined, executions, worldNone);
-    await Bun.sleep(20);
+    await Bun.sleep(40); // inside the hold window (cap = one more session budget)
     expect(connectCalls).toBe(1); // exactly the abandoned connect; the queued session has not started
 
     releaseConnect();

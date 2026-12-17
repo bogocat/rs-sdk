@@ -10,6 +10,7 @@
     "typecheck": "tsc --noEmit",
     "typecheck:webclient": "tsc --noEmit -p server/webclient/tsconfig.json",
     "typecheck:mcp": "tsc --noEmit -p mcp/tsconfig.json",
+    "probe:mcp": "bun mcp/handshake-probe.ts",
     "test:market:integration": "cd server/engine && bun test/market-integration.ts && bun test/market-recovery.ts && bun test/market-protocol.ts && bun test/market-disabled.ts"
   },
   "devDependencies": {

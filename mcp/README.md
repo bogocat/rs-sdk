@@ -63,12 +63,13 @@ to never open a client, or `true` to open one only when the bot has no client.
 
 Each bot runs one session at a time, in arrival order: a second call for the same
 bot waits for the running one — including SDK calls it already started — to
-settle (they cannot be force-aborted). Different bots run concurrently. Timeout
-or explicit MCP cancellation stops further SDK waits and action packets,
-including those inside `walkTo()`; packets already sent may still take effect.
-To stop a running or queued session, call `disconnect_bot`, which interrupts
-the holder and cancels everything queued behind it. If world state is stale,
-the code still runs and the output starts with a warning.
+settle (they cannot be force-aborted; the wait is capped at the session's own
+timeout budget, so a wedged call cannot lock the lane forever). Different bots
+run concurrently. Timeout or explicit MCP cancellation stops further SDK waits
+and action packets, including those inside `walkTo()`; packets already sent may
+still take effect. To stop a running or queued session, call `disconnect_bot`,
+which interrupts the holder and cancels everything queued behind it. If world
+state is stale, the code still runs and the output starts with a warning.
 
 ```typescript
 execute_code({
