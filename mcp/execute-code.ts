@@ -6,8 +6,8 @@ import { formatWorldState, summarizeWorldState, type WorldDetail, type WorldSumm
 import { Spells } from '../sdk/spells';
 import { redactCredentials } from '../sdk/redact';
 
-export type ExecutionErrorKind = 'exception' | 'timeout' | 'superseded' | 'cancelled' | 'not_connected' | 'invalid_input' | 'unserializable_result';
-export const EXECUTION_ERROR_KINDS: ExecutionErrorKind[] = ['exception', 'timeout', 'superseded', 'cancelled', 'not_connected', 'invalid_input', 'unserializable_result'];
+export type ExecutionErrorKind = 'exception' | 'timeout' | 'cancelled' | 'not_connected' | 'invalid_input' | 'unserializable_result';
+export const EXECUTION_ERROR_KINDS: ExecutionErrorKind[] = ['exception', 'timeout', 'cancelled', 'not_connected', 'invalid_input', 'unserializable_result'];
 
 /** Why an execution stopped early; carried as the abort reason so the result can say so. */
 export class ExecutionStopped extends Error {
@@ -34,30 +34,141 @@ export interface ExecuteOptions {
 
 const REPO_ROOT = resolve(import.meta.dir, '..');
 
-/** One execution per character: a new call cancels the running one and starts once it has unwound. */
-export class BotExecutions {
-  private current = new Map<string, { controller: AbortController; done: Promise<unknown> }>();
+/** A queued session's outcome: the response to send now, plus a hold keeping the bot locked until started work settles. */
+export interface QueueResult<T> {
+  value: T;
+  /** Keep the per-bot lane after answering until this settles (SDK calls the session already started). */
+  holdUntil?: Promise<unknown>;
+}
 
-  async run<T>(name: string, signal: AbortSignal | undefined, task: (controller: AbortController) => Promise<T>): Promise<T> {
+interface LaneEntry {
+  controller: AbortController;
+  /** True once this session's task has started (as opposed to still queued). */
+  ran: boolean;
+  /** True for disconnect_bot's own task: one disconnect at a time, never interrupted by a newer one. */
+  interrupt?: boolean;
+  /** Fires when the entry stops needing the lane: task done + hold settled, or cancelled/interrupted. */
+  settled: Promise<void>;
+  isSettled: boolean;
+  release: () => void;
+  /** The nearest previous entry that still needed the lane when this one queued. */
+  pred?: LaneEntry;
+}
+
+/** Wait for `won`, or reject as soon as any signal aborts (listeners cleaned up either way). */
+function raceAbort(signals: Array<{ signal: AbortSignal; reason: () => unknown }>, won: Promise<void>): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const cleanups: Array<() => void> = [];
+    const settle = (complete: () => void) => { for (const cleanup of cleanups.splice(0)) cleanup(); complete(); };
+    for (const { signal, reason } of signals) {
+      if (signal.aborted) return settle(() => reject(reason()));
+      const onAbort = () => settle(() => reject(reason()));
+      signal.addEventListener('abort', onAbort, { once: true });
+      cleanups.push(() => signal.removeEventListener('abort', onAbort));
+    }
+    won.then(() => settle(resolve));
+  });
+}
+
+function clientAbortReason(signal: AbortSignal): ExecutionStopped {
+  const message = signal.reason instanceof Error ? signal.reason.message : String(signal.reason ?? 'Cancelled by client');
+  return new ExecutionStopped('cancelled', message);
+}
+
+function ownAbortReason(signal: AbortSignal): unknown {
+  return signal.reason instanceof Error ? signal.reason : new ExecutionStopped('cancelled', String(signal.reason ?? 'Execution cancelled'));
+}
+
+/**
+ * One session per character at a time, in arrival order: same-bot calls queue and
+ * run when the previous session — including SDK calls it already started — has
+ * settled. Different bots proceed concurrently. A call whose client goes away
+ * while queued is rejected as cancelled; the next session intentionally waits
+ * for in-flight SDK calls (they cannot be force-aborted). disconnect_bot
+ * interrupts instead of queueing (see interruptAndRun).
+ */
+export class BotExecutions {
+  /** Newest entry per bot; older unsettled entries are reachable via pred. Settled links are pruned lazily on the next queue. */
+  private lanes = new Map<string, LaneEntry>();
+
+  async run<T>(name: string, signal: AbortSignal | undefined, task: (controller: AbortController) => Promise<QueueResult<T>>, options: { skipAbortedPredecessors?: boolean; interrupt?: boolean } = {}): Promise<T> {
     const key = name.toLowerCase();
-    const previous = this.current.get(key);
-    previous?.controller.abort(new ExecutionStopped('superseded', 'Superseded by a newer call for this bot'));
     const controller = new AbortController();
-    const onClientAbort = () => controller.abort(new ExecutionStopped('cancelled', signal?.reason instanceof Error ? signal.reason.message : String(signal?.reason ?? 'Cancelled by client')));
+    // A client cancellation must stop the session whether it is queued or already running.
+    const onClientAbort = () => controller.abort(clientAbortReason(signal!));
     signal?.addEventListener('abort', onClientAbort, { once: true });
     if (signal?.aborted) onClientAbort();
-    const done = (async () => {
-      await previous?.done; // the old run releases the bot before the new one touches it
-      controller.signal.throwIfAborted();
-      return task(controller);
-    })();
-    const entry = { controller, done: done.catch(() => {}) };
-    this.current.set(key, entry);
+    let resolveSettled!: () => void;
+    const settled = new Promise<void>(resolve => { resolveSettled = resolve; });
+    const entry: LaneEntry = {
+      controller, ran: false, settled, isSettled: false,
+      interrupt: options.interrupt === true,
+      release: () => { entry.isSettled = true; resolveSettled(); },
+    };
     try {
-      return await done;
+      // Link behind the nearest predecessor that still needs the lane; settled links are dead.
+      let pred = this.lanes.get(key);
+      while (pred && pred.isSettled) pred = pred.pred;
+      entry.pred = pred;
+      this.lanes.set(key, entry);
+
+      try {
+        await this.awaitTurn(entry, options.skipAbortedPredecessors === true);
+      } catch (error) {
+        entry.release();
+        throw error;
+      }
+      if (entry.controller.signal.aborted) { entry.release(); throw ownAbortReason(entry.controller.signal); }
+
+      entry.ran = true;
+      let slot: QueueResult<T>;
+      try {
+        slot = await task(entry.controller);
+      } catch (error) {
+        entry.release();
+        throw error;
+      }
+      if (slot.holdUntil) Promise.resolve(slot.holdUntil).then(entry.release, entry.release);
+      else entry.release();
+      return slot.value;
     } finally {
       signal?.removeEventListener('abort', onClientAbort);
-      if (this.current.get(key) === entry) this.current.delete(key);
+    }
+  }
+
+  /**
+   * Stop whatever is running and queued on this bot, then run `task` without
+   * waiting for their holds: the socket is about to be torn down, so the
+   * predecessor's in-flight calls cannot mutate anything after it anyway.
+   * The interrupted holder reports `cancelled` ("Interrupted by disconnect_bot");
+   * queued sessions report `cancelled` and never run. A disconnect whose client
+   * already went away interrupts nothing, and a second disconnect queues behind
+   * an in-flight one instead of racing it (the teardown itself is not abort-aware).
+   */
+  async interruptAndRun<T>(name: string, signal: AbortSignal | undefined, task: (controller: AbortController) => Promise<QueueResult<T>>): Promise<T> {
+    if (signal?.aborted) throw clientAbortReason(signal);
+    const reason = new ExecutionStopped('cancelled', 'Interrupted by disconnect_bot');
+    for (let p = this.lanes.get(name.toLowerCase()); p; p = p.pred) {
+      if (p.isSettled) continue;
+      if (p.ran && p.interrupt) continue; // another disconnect is mid-flight; queue behind it below
+      if (!p.controller.signal.aborted) p.controller.abort(reason);
+      if (p.ran) p.release(); // already answered; its hold must not gate the disconnect
+    }
+    return this.run(name, signal, task, { skipAbortedPredecessors: true, interrupt: true });
+  }
+
+  private async awaitTurn(entry: LaneEntry, skipAborted: boolean): Promise<void> {
+    let p = entry.pred;
+    while (p) {
+      // An aborted execute_code session is skippable (its in-flight calls cannot
+      // mutate after a disconnect), but a started disconnect is NOT: the teardown
+      // ignores aborts, so a successor must wait for it or it would run concurrently.
+      if (skipAborted && p.controller.signal.aborted && !p.interrupt) { p = p.pred; continue; }
+      // The client signal reaches the controller through run()'s bridge, so one race covers both.
+      await raceAbort([{ signal: entry.controller.signal, reason: () => ownAbortReason(entry.controller.signal) }], p.settled);
+      if (entry.controller.signal.aborted) throw ownAbortReason(entry.controller.signal);
+      if (p.ran) break; // a real session finished holding the lane (task + hold)
+      p = p.pred;      // cancelled before it ever ran: keep waiting on its predecessor
     }
   }
 }
@@ -65,20 +176,26 @@ export class BotExecutions {
 export const botExecutions = new BotExecutions();
 type Manager = { get(name: string): BotConnection | undefined; connect(name: string): Promise<BotConnection> };
 
-/** Records which bot/sdk calls are in flight for diagnostics; once cancelled, calls park instead of throwing. */
-function tracked<T extends object>(object: T, label: string, active: Map<symbol, string>, signal: AbortSignal): T {
+/** Records which bot/sdk calls are in flight for diagnostics and the quiescence hold; once the session stops accepting, calls park instead of throwing. */
+function tracked<T extends object>(object: T, label: string, active: Map<symbol, string>, signal: AbortSignal, inFlight: Set<Promise<unknown>>, accepting: () => boolean): T {
   return new Proxy(object, {
     get(target, prop) {
       const value = Reflect.get(target, prop, target);
       if (typeof value !== 'function') return value;
       return (...args: unknown[]) => {
         // A throw here would let a catch-all loop in cancelled code spin and starve the server.
-        if (signal.aborted) return new Promise(() => {});
+        // Parked promises never enter inFlight, so they can never wedge the quiescence hold.
+        if (!accepting() || signal.aborted) return new Promise(() => {});
         const token = Symbol();
         active.set(token, `${label}.${String(prop)}`);
         try {
           const result = value.apply(target, args);
-          if (result && typeof result.then === 'function') return Promise.resolve(result).finally(() => active.delete(token));
+          if (result && typeof result.then === 'function') {
+            const tracked = Promise.resolve(result).finally(() => active.delete(token));
+            inFlight.add(tracked);
+            tracked.finally(() => inFlight.delete(tracked)).catch(() => {});
+            return tracked;
+          }
           active.delete(token);
           return result;
         } catch (error) { active.delete(token); throw error; }
@@ -130,11 +247,16 @@ export async function executeCode(
     return await executions.run(botName, clientSignal, async controller => {
       const logs = new ConsoleCapture();
       const active = new Map<symbol, string>();
+      const inFlight = new Set<Promise<unknown>>();
+      // False while user code may start SDK calls; true once it returned or failed, so late
+      // continuations park instead of feeding the drain or the quiescence hold.
+      let draining = false;
       const record = (level: 'log' | 'warn' | 'error', args: unknown[]) => {
         logs.push((level === 'log' ? '' : `[${level}] `) + args.map(formatLogArgument).join(' '));
       };
       let connection: BotConnection | undefined;
       let connected = false;
+      let connectHold: Promise<BotConnection> | undefined;
       let result: unknown;
       let failure: unknown;
       let failed = false;
@@ -148,7 +270,10 @@ export async function executeCode(
         active.set(connecting, 'Connecting / waiting for fresh state');
         try {
           connection = manager.get(botName);
-          if (!connection?.connected) connection = await manager.connect(botName);
+          if (!connection?.connected) {
+            connectHold = manager.connect(botName);
+            connection = await connectHold;
+          }
           connected = true;
           const sdk = connection.sdk;
           try {
@@ -162,20 +287,30 @@ export async function executeCode(
         } finally { active.delete(connecting); }
         throwIfExecutionAborted();
 
-        const bot = tracked(connection.bot, 'bot', active, controller.signal);
-        const sdk = tracked(connection.sdk, 'sdk', active, controller.signal);
-        if (typeof source !== 'string') return (await loadScript(source.script))({ bot, sdk, args: options.args });
-        // The inner block lets code redeclare `args` (or bot/sdk) without a parameter clash.
-        const compiled = new Bun.Transpiler({ loader: 'ts' }).transformSync(
-          `const __rsExec = async (bot, sdk, Spells, args) => {{\n${source}\n}};`,
-        );
-        const fn = new Function(`${compiled}\nreturn __rsExec;`)();
-        return fn(bot, sdk, Spells, options.args);
+        const bot = tracked(connection.bot, 'bot', active, controller.signal, inFlight, () => !draining);
+        const sdk = tracked(connection.sdk, 'sdk', active, controller.signal, inFlight, () => !draining);
+        let userResult: unknown;
+        if (typeof source !== 'string') {
+          userResult = await (await loadScript(source.script))({ bot, sdk, args: options.args });
+        } else {
+          // The inner block lets code redeclare `args` (or bot/sdk) without a parameter clash.
+          const compiled = new Bun.Transpiler({ loader: 'ts' }).transformSync(
+            `const __rsExec = async (bot, sdk, Spells, args) => {{\n${source}\n}};`,
+          );
+          const fn = new Function(`${compiled}\nreturn __rsExec;`)();
+          userResult = await fn(bot, sdk, Spells, options.args);
+        }
+        // Wait for calls the code started but did not await, so the answer and the world
+        // snapshot reflect their effects. Calls that start now park (draining).
+        draining = true;
+        while (inFlight.size > 0) await Promise.allSettled([...inFlight]);
+        return userResult;
       };
 
       try {
         result = await executionContext.run({ signal: controller.signal, log: record }, () => abortable(work()));
       } catch (error) {
+        draining = true;
         failure = error;
         failed = true;
         if (interruptedActions.length === 0) interruptedActions = [...active.values()];
@@ -235,10 +370,22 @@ export async function executeCode(
       if (typeof source === 'string' && source.length > 2000) parts.push('', '── Tip ──', `For long or reused code, save it as a module under bots/${botName}/ (\`export default async ({ bot, sdk, args }) => ...\`) and pass it as \`script\`.`);
 
       const structured: ExecuteCodeResult = { ok: !failed, result: value, logs: logs.lines(), error, elapsedMs: Date.now() - started, world: worldSummary };
-      return response(parts.join('\n').trim() || '(no output)', structured);
+      // The lane stays locked until calls this session already started have settled, so the
+      // next same-bot session cannot interleave with them. Started calls cannot be force-aborted,
+      // and nearly all of them reject within milliseconds of the abort signal - but a call that
+      // ignores it (a raw ws close wait, an unbounded fetch) must not wedge the lane forever,
+      // so the hold is capped at one more session budget. The straggler keeps running detached.
+      const pending = failed ? [...inFlight, ...(connectHold ? [connectHold] : [])] : [];
+      let holdUntil: Promise<unknown> | undefined;
+      if (pending.length > 0) {
+        let cancelCap: () => void = () => {};
+        const cap = new Promise<void>(resolve => { const timer = setTimeout(() => resolve(), timeoutMs); cancelCap = () => clearTimeout(timer); });
+        holdUntil = Promise.race([Promise.allSettled(pending).then(() => {}), cap]).finally(cancelCap);
+      }
+      return { value: response(parts.join('\n').trim() || '(no output)', structured), holdUntil };
     });
   } catch (error) {
-    // Superseded or cancelled before it started.
+    // Cancelled while queued, or the request failed before any code ran.
     if (error instanceof ExecutionStopped) return executionError(error.kind, error.message, started);
     return executionError('exception', formatLogArgument(error), started);
   }

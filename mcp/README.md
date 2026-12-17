@@ -61,11 +61,15 @@ client yourself (another browser, the lite runner, another machine), set
 to never open a client, or `true` to open one only when the bot has no client.
 `auto` is the default.
 
-Each bot runs one execution at a time: a new call cancels the one still running.
-Timeout, MCP cancellation, or a newer call stops further SDK waits and action
-packets, including those inside `walkTo()`; packets already sent may still take
-effect. Different bots run concurrently. If world state is stale, the code
-still runs and the output starts with a warning.
+Each bot runs one session at a time, in arrival order: a second call for the same
+bot waits for the running one — including SDK calls it already started — to
+settle (they cannot be force-aborted; the wait is capped at the session's own
+timeout budget, so a wedged call cannot lock the lane forever). Different bots
+run concurrently. Timeout or explicit MCP cancellation stops further SDK waits
+and action packets, including those inside `walkTo()`; packets already sent may
+still take effect. To stop a running or queued session, call `disconnect_bot`,
+which interrupts the holder and cancels everything queued behind it. If world
+state is stale, the code still runs and the output starts with a warning.
 
 ```typescript
 execute_code({
@@ -116,8 +120,8 @@ for code-mode harnesses (it matches the tool's `outputSchema`):
 }
 ```
 
-`error.kind` is one of `exception`, `timeout`, `superseded` (a newer call for
-the same bot replaced this one), `cancelled`, `not_connected`, `invalid_input`
+`error.kind` is one of `exception`, `timeout`, `cancelled` (client or
+`disconnect_bot`), `not_connected`, `invalid_input`
 or `unserializable_result`. Nearby lists are `{ total, items }`, capped by the
 `world` option only, so a probe on a quiet tile has the same shape as the
 result on a busy one.
@@ -172,7 +176,8 @@ bun run mcp/server.ts
 ```
 mcp/
 ├── server.ts           # MCP server (stdio transport) and tool definitions
-├── execute-code.ts     # execute_code: per-bot cancellation, console capture, output
+├── execute-code.ts     # execute_code: per-bot FIFO sessions, console capture, output
+├── execution.test.ts   # session semantics: FIFO, quiescence hold, post-terminal parking
 ├── console-capture.ts  # Bounded, per-execution console buffer
 ├── market-tools.ts     # get_market
 └── api/
