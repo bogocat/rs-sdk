@@ -38,9 +38,9 @@ const server = new Server(
     },
     instructions: [
       'Plays an MMO through bots. execute_code runs TypeScript against one bot with `bot` (high-level actions) and `sdk` (state + low-level packets) in scope; the full API is the SDK API Reference resource (sdk/API.md).',
-      'Results carry structuredContent { ok, result, logs, error: { kind, message } | null, world }. error.kind is one of exception, timeout, superseded, cancelled, not_connected, invalid_input, unserializable_result.',
+      'Results carry structuredContent { ok, result, logs, error: { kind, message } | null, world }. error.kind is one of exception, timeout, cancelled, not_connected, invalid_input, unserializable_result.',
       'Pass values through `args` instead of splicing them into `code`. Reusable routines belong in a module file run via `script`.',
-      'One execution per bot: a new call for the same bot cancels the running one (error.kind "superseded"), so never run two calls for one bot in parallel. Different bots run concurrently.',
+      'One session per bot at a time, in arrival order: a second call for the same bot waits for the running one — including SDK calls it already started — to settle. Different bots run concurrently. To stop a running or queued session, call disconnect_bot.',
       'Keep tight game loops inside one execute_code call: state reads there are synchronous and timers work. Set world: "none" when calling it in a loop.',
       'Open shops/banks block inventory actions; close them with bot.closeInterface(). Skill dialog options are not in product order; click by text.',
     ].join('\n'),
@@ -98,7 +98,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
       marketTool,
       {
         name: 'execute_code',
-        description: 'Execute TypeScript on a bot: inline `code`, or a module file via `script`. Auto-connects using credentials from bots/{name}/bot.env. Code runs in an async function with bot (BotActions), sdk (BotSDK), Spells (spell component ids) and args (your `args` JSON) in scope; `return` a JSON value. A new call for the same bot cancels the one still running. Timeout or explicit MCP cancellation stops SDK dispatches and observations, including inside high-level actions. Returns structuredContent { ok, result, logs, error, elapsedMs, world }.',
+        description: 'Execute TypeScript on a bot: inline `code`, or a module file via `script`. Auto-connects using credentials from bots/{name}/bot.env. Code runs in an async function with bot (BotActions), sdk (BotSDK), Spells (spell component ids) and args (your `args` JSON) in scope; `return` a JSON value. Calls for the same bot queue in arrival order and wait for the running session (and its in-flight actions) to settle; to stop a session use disconnect_bot. Timeout or explicit MCP cancellation stops SDK dispatches and observations, including inside high-level actions. Returns structuredContent { ok, result, logs, error, elapsedMs, world }.',
         inputSchema: {
           type: 'object',
           properties: {
@@ -133,7 +133,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
       },
       {
         name: 'disconnect_bot',
-        description: 'Disconnect a connected bot',
+        description: 'Disconnect a connected bot. Also interrupts any execute_code session running on it (reported as cancelled) and cancels sessions queued for it.',
         inputSchema: {
           type: 'object',
           properties: {
@@ -172,8 +172,10 @@ server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
           return errorResponse('Bot name is required');
         }
 
-        // Supersedes any execution still running on this bot.
-        await botExecutions.run(botName, extra.signal, async () => botManager.disconnect(botName));
+        // Interrupts any execute_code session running on this bot (it reports
+        // `cancelled`) and cancels everything queued behind it, then runs without
+        // waiting for their in-flight calls: the socket is being torn down anyway.
+        await botExecutions.interruptAndRun(botName, extra.signal, async () => ({ value: await botManager.disconnect(botName) }));
         return successResponse({ message: `Disconnected bot "${botName}"` });
       }
 

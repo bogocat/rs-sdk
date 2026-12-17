@@ -81,20 +81,19 @@ describe('execution cancellation', () => {
         expect(h.internal.pendingActions.size).toBe(0);
     });
 
-    test('a newer call cancels the running one and starts after it unwinds', async () => {
+    test('a newer call waits for the running one and starts after it unwinds', async () => {
         const executions = new BotExecutions();
         const order: string[] = [];
-        const first = executions.run('Test', undefined, async controller => {
+        const first = executions.run('Test', undefined, async () => {
             order.push('first');
-            await new Promise(resolve => controller.signal.addEventListener('abort', resolve));
-            await Bun.sleep(5);
+            await Bun.sleep(20);
             order.push('first unwound');
-            throw controller.signal.reason;
+            return { value: 'one' };
         });
         await Bun.sleep(1);
-        const second = executions.run('test', undefined, async () => { order.push('second'); });
-        await expect(first).rejects.toThrow('Superseded');
-        await second;
+        const second = executions.run('test', undefined, async () => { order.push('second'); return { value: 'two' }; });
+        expect(await first).toBe('one');
+        expect(await second).toBe('two');
         expect(order).toEqual(['first', 'first unwound', 'second']);
     });
 
@@ -111,31 +110,31 @@ describe('execution cancellation', () => {
         expect(h.packets).toHaveLength(1);
     });
 
-    test('a newer execute_code supersedes a running walk without overlapping it', async () => {
+    test('a second execute_code waits for a running walk and never overlaps it', async () => {
         const h = harness();
         const executions = new BotExecutions();
-        const first = executeCode(h.manager, 'test', 'await bot.walkTo(3208, 3200);', 1000, undefined, executions);
+        const first = executeCode(h.manager, 'test', 'await bot.walkTo(3208, 3200);', 20, undefined, executions);
         await Bun.sleep(5);
         const second = executeCode(h.manager, 'test', 'return await sdk.sendWalk(3210, 3200);', 1000, undefined, executions);
         const [old, next] = await Promise.all([first, second]);
         expect(old.isError).toBeTrue();
-        expect(old.content[0]!.text).toContain('Superseded');
+        expect(old.content[0]!.text).toContain('timed out');
         expect(next.isError).toBeUndefined();
         expect(h.packets).toHaveLength(2);
         expect(h.internal.stateListeners.size).toBe(0);
     });
 
-    test('disconnect supersedes the running execution', async () => {
+    test('disconnect interrupts the running execution', async () => {
         const h = harness();
         const executions = new BotExecutions();
         const work = executeCode(h.manager, 'test', 'await bot.walkTo(3208, 3200);', 1000, undefined, executions);
         await Bun.sleep(5);
         let disconnected = false;
-        await executions.run('TEST', undefined, async () => { disconnected = true; });
+        await executions.interruptAndRun('TEST', undefined, async () => { disconnected = true; return { value: undefined }; });
         const result = await work;
         expect(disconnected).toBeTrue();
         expect(result.isError).toBeTrue();
-        expect(result.content[0]!.text).toContain('Superseded');
+        expect(result.content[0]!.text).toContain('disconnect_bot');
     });
 
     test('cancelled code that swallows errors parks instead of starving the event loop', async () => {
@@ -304,10 +303,10 @@ describe('execute_code structured results', () => {
         expect(await cancelled).toBe('cancelled');
 
         const executions = new BotExecutions();
-        const first = kind(h.manager, 'test', 'await bot.walkTo(3208, 3200);', 1000, undefined, executions);
+        const first = kind(h.manager, 'test', 'await bot.walkTo(3208, 3200);', 50, undefined, executions);
         await Bun.sleep(5);
         const second = executeCode(h.manager, 'test', 'return 1;', 1000, undefined, executions);
-        expect(await first).toBe('superseded');
+        expect(await first).toBe('timeout');
         expect(structured(await second).ok).toBeTrue();
     });
 
