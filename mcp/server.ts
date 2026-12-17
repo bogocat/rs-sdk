@@ -18,6 +18,7 @@ import { fileURLToPath } from 'url';
 import { dirname, join } from 'path';
 import { botManager } from './api/index.js';
 import { initPathfinding } from '../sdk/pathfinding.js';
+import { withExecutionDeadline } from '../sdk/execution-context.js';
 import { marketTool, readMarket } from './market-tools.js';
 import { installExecutionConsoleCapture } from './console-capture.js';
 import { executeCode, executionError, botExecutions, EXECUTE_CODE_OUTPUT_SCHEMA, type WorldOption } from './execute-code.js';
@@ -40,7 +41,7 @@ const server = new Server(
       'Plays an MMO through bots. execute_code runs TypeScript against one bot with `bot` (high-level actions) and `sdk` (state + low-level packets) in scope; the full API is the SDK API Reference resource (sdk/API.md).',
       'Results carry structuredContent { ok, result, logs, error: { kind, message } | null, world }. error.kind is one of exception, timeout, cancelled, not_connected, invalid_input, unserializable_result.',
       'Pass values through `args` instead of splicing them into `code`. Reusable routines belong in a module file run via `script`.',
-      'One session per bot at a time, in arrival order: a second call for the same bot waits for the running one — including SDK calls it already started — to settle. Different bots run concurrently. To stop a running or queued session, call disconnect_bot.',
+      'One session per bot at a time, in arrival order: a second call for the same bot waits for the running one — including SDK calls it already started — to settle (bounded by the session timeout budget). Different bots run concurrently. To stop a running or queued session, call disconnect_bot.',
       'Keep tight game loops inside one execute_code call: state reads there are synchronous and timers work. Set world: "none" when calling it in a loop.',
       'Open shops/banks block inventory actions; close them with bot.closeInterface(). Skill dialog options are not in product order; click by text.',
     ].join('\n'),
@@ -98,7 +99,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
       marketTool,
       {
         name: 'execute_code',
-        description: 'Execute TypeScript on a bot: inline `code`, or a module file via `script`. Auto-connects using credentials from bots/{name}/bot.env. Code runs in an async function with bot (BotActions), sdk (BotSDK), Spells (spell component ids) and args (your `args` JSON) in scope; `return` a JSON value. Calls for the same bot queue in arrival order and wait for the running session (and its in-flight actions) to settle; to stop a session use disconnect_bot. Timeout or explicit MCP cancellation stops SDK dispatches and observations, including inside high-level actions. Returns structuredContent { ok, result, logs, error, elapsedMs, world }.',
+        description: 'Execute TypeScript on a bot: inline `code`, or a module file via `script`. Auto-connects using credentials from bots/{name}/bot.env. Code runs in an async function with bot (BotActions), sdk (BotSDK), Spells (spell component ids) and args (your `args` JSON) in scope; `return` a JSON value. Calls for the same bot queue in arrival order and wait for the running session (and its in-flight actions, bounded by the timeout budget) to settle; to stop a session use disconnect_bot. Timeout or explicit MCP cancellation stops SDK dispatches and observations, including inside high-level actions. Returns structuredContent { ok, result, logs, error, elapsedMs, world }.',
         inputSchema: {
           type: 'object',
           properties: {
@@ -175,7 +176,14 @@ server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
         // Interrupts any execute_code session running on this bot (it reports
         // `cancelled`) and cancels everything queued behind it, then runs without
         // waiting for their in-flight calls: the socket is being torn down anyway.
-        await botExecutions.interruptAndRun(botName, extra.signal, async () => ({ value: await botManager.disconnect(botName) }));
+        // The teardown itself is deadline-bounded: it ignores aborts, so a wedged
+        // close must not lock the bot's lane forever (a second disconnect queues
+        // behind this one and would otherwise wait on it indefinitely).
+        await botExecutions.interruptAndRun(botName, extra.signal, async () => ({
+          value: await withExecutionDeadline(15_000, () => botManager.disconnect(botName), () => {
+            throw new Error(`Disconnecting bot "${botName}" timed out after 15s (socket teardown may finish in the background)`);
+          }),
+        }));
         return successResponse({ message: `Disconnected bot "${botName}"` });
       }
 

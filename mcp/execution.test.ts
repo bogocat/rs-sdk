@@ -207,11 +207,9 @@ describe('minimal execute_code session', () => {
   });
 
   test('caps the quiescence hold so a never-settling call cannot wedge the lane', async () => {
-    let stragglerSettled = false;
     const manager = managerOf({
       alpha: sdk({
         forever: () => new Promise<void>(() => {}), // ignores the abort signal entirely
-        settled: () => { stragglerSettled = true; },
       }),
     });
     const executions = new BotExecutions();
@@ -225,11 +223,11 @@ describe('minimal execute_code session', () => {
     expect(structured(firstResult).error).toMatchObject({ kind: 'timeout' });
 
     // The hold grants the lane after at most one more session budget even though
-    // the straggler never settles; it keeps running detached, unharming the next session.
+    // the never-settling call stays in flight; it cannot start new calls (parked),
+    // so the next session is safe to run.
     const secondResult = await second;
     expect(secondResult.isError).toBeUndefined();
     expect(structured(secondResult)).toMatchObject({ ok: true, result: 2 });
-    expect(stragglerSettled).toBeFalse();
   });
 
   test('a pre-cancelled disconnect interrupts nothing', async () => {
@@ -278,6 +276,60 @@ describe('minimal execute_code session', () => {
     expect(await first).toBe('one');
     expect(await second).toBe('two');
     expect(events).toEqual(['d1:start', 'd1:end', 'd2:start']);
+  });
+
+  test('a client-cancelled in-flight disconnect still gates the next disconnect until its task settles', async () => {
+    const events: string[] = [];
+    let releaseFirst!: () => void;
+    const gate = new Promise<void>(resolve => { releaseFirst = resolve; });
+    const executions = new BotExecutions();
+
+    // The teardown task is not abort-aware (like botManager.disconnect): d1's client
+    // cancelling does not stop it, so d2 must not start until it has actually finished.
+    const d1Signal = new AbortController();
+    const first = executions.interruptAndRun('alpha', d1Signal.signal, async () => {
+      events.push('d1:start');
+      await gate;
+      events.push('d1:end');
+      return { value: 'one' };
+    });
+    await Bun.sleep(3);
+    d1Signal.abort(new Error('client gave up on the first disconnect'));
+    const second = executions.interruptAndRun('alpha', undefined, async () => {
+      events.push('d2:start');
+      return { value: 'two' };
+    });
+    await Bun.sleep(15);
+
+    expect(events).toEqual(['d1:start']); // no concurrent teardown: d2 still queued
+    releaseFirst();
+    // The teardown is not abort-aware, so d1 completes anyway (its client is gone;
+    // the socket still comes down) - the guarantee under test is that d2 waited.
+    expect(await first).toBe('one');
+    expect(await second).toBe('two');
+    expect(events).toEqual(['d1:start', 'd1:end', 'd2:start']);
+  });
+
+  test('a cancelled queued session lets later sessions past it, walking to their real predecessor', async () => {
+    const order: string[] = [];
+    const executions = new BotExecutions();
+    let releaseA!: () => void;
+    const gate = new Promise<void>(resolve => { releaseA = resolve; });
+
+    const a = executions.run('alpha', undefined, async () => { order.push('a:start'); await gate; order.push('a:end'); return { value: 'a' }; });
+    await Bun.sleep(3);
+    const bSignal = new AbortController();
+    const b = executions.run('alpha', bSignal.signal, async () => { order.push('b:start'); return { value: 'b' }; });
+    await Bun.sleep(3);
+    const cRun = executions.run('alpha', undefined, async () => { order.push('c:start'); return { value: 'c' }; });
+    bSignal.abort(new Error('b cancelled while queued'));
+
+    await expect(b).rejects.toThrow('b cancelled while queued');
+    expect(order).toEqual(['a:start']); // b never ran; c has not started (a still holds)
+    releaseA();
+    expect(await a).toBe('a');
+    expect(await cRun).toBe('c');
+    expect(order).toEqual(['a:start', 'a:end', 'c:start']);
   });
 
   test('a rejecting or cancelled-before-running predecessor lets later sessions proceed', async () => {

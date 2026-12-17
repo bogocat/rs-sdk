@@ -160,7 +160,10 @@ export class BotExecutions {
   private async awaitTurn(entry: LaneEntry, skipAborted: boolean): Promise<void> {
     let p = entry.pred;
     while (p) {
-      if (skipAborted && p.controller.signal.aborted) { p = p.pred; continue; }
+      // An aborted execute_code session is skippable (its in-flight calls cannot
+      // mutate after a disconnect), but a started disconnect is NOT: the teardown
+      // ignores aborts, so a successor must wait for it or it would run concurrently.
+      if (skipAborted && p.controller.signal.aborted && !p.interrupt) { p = p.pred; continue; }
       // The client signal reaches the controller through run()'s bridge, so one race covers both.
       await raceAbort([{ signal: entry.controller.signal, reason: () => ownAbortReason(entry.controller.signal) }], p.settled);
       if (entry.controller.signal.aborted) throw ownAbortReason(entry.controller.signal);
